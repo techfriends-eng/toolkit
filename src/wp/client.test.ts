@@ -66,6 +66,19 @@ test("updateEntry: обложка ставится, только если зад
   assert.equal("featured_media" in JSON.parse(String(f.calls[1].init.body)), false);
 });
 
+test("updateEntry: без title заголовок не отправляется", async () => {
+  const entry = { id: 1, link: "L", slug: "s", status: "publish" };
+  const f = fakeFetch([{ status: 200, body: entry }]);
+  await createWp({ baseUrl: "https://x", fetch: f.impl }).updateEntry(
+    1,
+    { contentHtml: "<p>x</p>" },
+    creds,
+  );
+  const body = JSON.parse(String(f.calls[0].init.body));
+  assert.equal("title" in body, false);
+  assert.equal(body.content, "<p>x</p>");
+});
+
 test("publishEntry: статус не сменился — ошибка, а не тихий успех", async () => {
   const f = fakeFetch([{ status: 200, body: { id: 1, link: "L", slug: "s", status: "draft" } }]);
   await assert.rejects(

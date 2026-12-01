@@ -39,7 +39,8 @@ export type CreateEntryInput = {
 };
 
 export type UpdateEntryInput = {
-  title: string;
+  /** Не задан — заголовок записи остаётся как есть (правка только тела, например ссылок). */
+  title?: string;
   contentHtml: string;
   excerpt?: string;
   /** Обложка. Не задана — обложка записи остаётся как есть. */
@@ -167,9 +168,10 @@ export function createWp(opts: {
       return writeEntry(type, payload, creds, "createEntry", [200, 201]);
     },
 
-    /** Частичное обновление: заголовок, тело, excerpt, meta. Slug, статус и обложку не трогает. */
+    /** Частичное обновление: тело и, если заданы, заголовок, excerpt, meta. Slug, статус и обложку не трогает. */
     updateEntry(id: number, input: UpdateEntryInput, creds: WpCredentials): Promise<WpEntry> {
-      const payload: Record<string, unknown> = { title: input.title, content: input.contentHtml };
+      const payload: Record<string, unknown> = { content: input.contentHtml };
+      if (input.title !== undefined) payload.title = input.title;
       if (input.tags?.length) payload.tags = input.tags;
       if (input.excerpt) payload.excerpt = input.excerpt;
       if (input.featuredMedia) payload.featured_media = input.featuredMedia;
