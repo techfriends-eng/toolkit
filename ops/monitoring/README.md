@@ -39,7 +39,7 @@
     sudo install -m 640 -g monitoring <репо проекта>/ops/checks.d/<проект>.sh /opt/monitoring/checks.d/
     cat <репо проекта>/ops/job_schedule.sql | sudo -u postgres psql -d "$MONITORING_DB"
 
-`/etc/monitoring.env` (640, `root:monitoring`) — не в git:
+`/etc/monitoring.env` (640, `root:monitoring`) — не в git, все переменные с умолчаниями — в `deploy/monitoring.env.example`:
 
     TELEGRAM_BOT_TOKEN=...
     ALERT_CHAT_ID=...
