@@ -18,6 +18,7 @@
 | `alert.sh` | Отправка тревоги в Telegram. Общая для всех слоёв. |
 | `check.sh` | Общие проверки: юниты (`MONITOR_UNITS`), диск, память, Postgres, просрочка задач, сертификат, консоль, незапушенные коммиты (`MONITOR_REPOS`), журнал. Проверки проектов — `checks.d/*.sh`. `CHECK_DRY=1` — только напечатать результаты. |
 | `openrouter.sh` | Баланс OpenRouter (`openrouter_credits`): warn при остатке меньше `OPENROUTER_WARN_USD` ($5), crit — меньше `OPENROUTER_CRIT_USD` ($1). Включается `OPENROUTER_KEY_FILE`. Тесты — `openrouter.test.sh`. |
+| `envread.sh` | Env сервиса читается его пользователем (`env:<пользователь>`, crit): `/etc/<имя>.env` для каждого существующего пользователя `<имя>`. `MONITOR_ENV_FILES` — явный список `пользователь:файл`, `MONITOR_ENV_SKIP` — исключения. Тесты — `envread.test.sh`. |
 | `summary.sh` | Утренняя сводка по категориям: проблемы целиком, остальное одной строкой на группу, задачи — «N/M в срок». Группы проверок проектов — `MONITOR_GROUPS`, короткое «ок» — `MONITOR_QUIET`. Тесты — `summary.test.sh`. |
 | `checks.d/` | Подключаемые проверки проектов; лежат в репо своих проектов (`ops/checks.d/`), ставятся копированием. |
 | `runjob.sh` | Обёртка cron-задач: запись прогона в `job_runs`, тревога при ненулевом коде. |
