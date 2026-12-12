@@ -44,12 +44,12 @@ envread_check() {
   fi
   while IFS= read -r pair; do
     [ -n "$pair" ] || continue
-    if [[ $pair != *:* ]]; then
-      note env warn "MONITOR_ENV_FILES: «$pair» без «пользователь:»" "формат: bds-offers:/etc/bds-offers.env"
-      continue
-    fi
     u=${pair%%:*}
     f=${pair#*:}
+    if [[ $pair != *:* || -z $u || -z $f ]]; then
+      note env warn "MONITOR_ENV_FILES: «$pair» не в формате «пользователь:файл»" "формат: bds-offers:/etc/bds-offers.env"
+      continue
+    fi
     if envread_can "$u" "$f"; then
       # Несколько файлов одного пользователя: crit по первому не перекрывается ok по второму.
       [ "${SEV[env:$u]:-}" = crit ] || note "env:$u" ok "$f читается"

@@ -45,9 +45,10 @@ unset 'SEV[env]'
 # Читается — ok; не читается — crit с подсказкой про права.
 export ENVREAD_UID=0
 envread_can() { [ "$2" != /etc/bad.env ] && [ "$2" != /etc/bad2.env ]; }
-MONITOR_ENV_FILES='good:/etc/good.env bad:/etc/bad.env two:/etc/bad2.env two:/etc/ok2.env junk' envread_check
+MONITOR_ENV_FILES='good:/etc/good.env bad:/etc/bad.env two:/etc/bad2.env two:/etc/ok2.env junk :/etc/y.env' envread_check
 [ "${SEV[env:two]:-}" = crit ] && ok "crit не перекрыт ok того же пользователя" || bad "crit перекрыт" "${SEV[env:two]:-}"
 [ "${SEV[env]:-}" = warn ] && ok "запись без «:» → warn" || bad "запись без «:» → warn" "${SEV[env]:-}"
+[ -z "${SEV[env:]:-}" ] && ok "пустой пользователь → не crit" || bad "пустой пользователь" "${SEV[env:]:-}"
 [ "${SEV[env:good]:-}" = ok ] && ok "читается → ok" || bad "читается → ok" "${SEV[env:good]:-}"
 [ "${SEV[env:bad]:-}" = crit ] && ok "не читается → crit" || bad "не читается → crit" "${SEV[env:bad]:-}"
 [[ "${HINT[env:bad]:-}" == *"640 root:bad"* ]] && ok "подсказка" || bad "подсказка" "${HINT[env:bad]:-}"
