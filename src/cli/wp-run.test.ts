@@ -180,3 +180,109 @@ test("raw-content: content.raw без добавок; count: из X-WP-Total ч�
   assert.equal(c.calls[0].init.method, "HEAD");
   assert.match(c.calls[0].url, /encyclopedia\?status=draft&per_page=1$/);
 });
+
+test("update: POST на /type/id, без --title заголовок не шлётся, slug и статус не трогаются", async () => {
+  const h = harness(
+    [
+      "update",
+      "--type",
+      "encyclopedia",
+      "--id",
+      "77",
+      "--content-file",
+      "/c",
+      "--featured-media",
+      "12",
+      "--only-accepted-meta",
+      "--meta-json",
+      '{"_yoast_wpseo_metadesc":"D","_bds_jsonld":"{}","x":"y"}',
+      ...credArgs,
+    ],
+    [
+      {
+        status: 200,
+        body: {
+          schema: {
+            properties: { meta: { properties: { _yoast_wpseo_metadesc: {}, _bds_jsonld: {} } } },
+          },
+        },
+      },
+      {
+        status: 200,
+        body: { id: 77, link: "https://site.example/wiki/big-data/", status: "publish" },
+      },
+    ],
+    { ...credFiles, "/c": "<p>новое</p>" },
+  );
+  assert.equal(await runWpCli(h.io), 0);
+  assert.equal(h.out.join(""), "77\nhttps://site.example/wiki/big-data/\n");
+  assert.match(h.err.join(""), /^seo_meta_skipped: x /);
+  assert.equal(h.calls[1].init.method, "POST");
+  assert.match(h.calls[1].url, /\/wp-json\/wp\/v2\/encyclopedia\/77$/);
+  assert.deepEqual(JSON.parse(String(h.calls[1].init.body)), {
+    content: "<p>новое</p>",
+    featured_media: 12,
+    meta: { _yoast_wpseo_metadesc: "D", _bds_jsonld: "{}" },
+  });
+});
+
+test("update: --title уходит в запрос; без --id или --content-file — код 2; ошибка WP — код 1", async () => {
+  const ok = harness(
+    ["update", "--id", "5", "--title", "T", "--content-file", "/c", ...credArgs],
+    [{ status: 200, body: { id: 5, link: "L5", status: "publish" } }],
+    { ...credFiles, "/c": "b" },
+  );
+  assert.equal(await runWpCli(ok.io), 0);
+  assert.deepEqual(JSON.parse(String(ok.calls[0].init.body)), { content: "b", title: "T" });
+  assert.match(ok.calls[0].url, /\/wp\/v2\/posts\/5$/);
+
+  const files = { ...credFiles, "/c": "b" };
+  assert.equal(
+    await runWpCli(harness(["update", "--content-file", "/c", ...credArgs], [], files).io),
+    2,
+  );
+  assert.equal(await runWpCli(harness(["update", "--id", "5", ...credArgs], [], files).io), 2);
+  assert.equal(
+    await runWpCli(
+      harness(["update", "--id", "x", "--content-file", "/c", ...credArgs], [], files).io,
+    ),
+    2,
+  );
+
+  const bad = harness(
+    ["update", "--id", "5", "--content-file", "/c", ...credArgs],
+    [{ status: 404, body: { code: "rest_post_invalid_id" } }],
+    files,
+  );
+  assert.equal(await runWpCli(bad.io), 1);
+  assert.match(bad.err.join(""), /toolkit-wp update: updateEntry \(HTTP 404\)/);
+});
+
+test("trash: DELETE без force, печатает id; статус не trash — код 1", async () => {
+  const h = harness(
+    ["trash", "--type", "encyclopedia", "--id", "9", ...credArgs],
+    [{ status: 200, body: { id: 9, link: "L9", status: "trash" } }],
+    credFiles,
+  );
+  assert.equal(await runWpCli(h.io), 0);
+  assert.equal(h.out.join(""), "9\n");
+  assert.equal(h.calls[0].init.method, "DELETE");
+  assert.match(h.calls[0].url, /\/wp-json\/wp\/v2\/encyclopedia\/9$/);
+  assert.doesNotMatch(h.calls[0].url, /force/);
+
+  const notTrash = harness(
+    ["trash", "--id", "9", ...credArgs],
+    [{ status: 200, body: { id: 9, link: "L9", status: "publish" } }],
+    credFiles,
+  );
+  assert.equal(await runWpCli(notTrash.io), 1);
+  assert.match(notTrash.err.join(""), /trashEntry: запись не в корзине/);
+
+  const noTrash = harness(
+    ["trash", "--id", "9", ...credArgs],
+    [{ status: 501, body: { code: "rest_trash_not_supported" } }],
+    credFiles,
+  );
+  assert.equal(await runWpCli(noTrash.io), 1);
+  assert.match(noTrash.err.join(""), /trashEntry \(HTTP 501\)/);
+});

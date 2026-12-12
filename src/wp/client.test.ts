@@ -219,3 +219,16 @@ test("matchCategories: сбой сети — только корневая", asy
   });
   assert.deepEqual(ids, [1]);
 });
+
+test("trashEntry: DELETE без force; статус не trash — WpError", async () => {
+  const f = fakeFetch([
+    { status: 200, body: { id: 4, link: "L", slug: "s", status: "trash" } },
+    { status: 200, body: { id: 4, link: "L", slug: "s", status: "draft" } },
+  ]);
+  const wp = createWp({ baseUrl: "https://x/", postType: "encyclopedia", fetch: f.impl });
+  const e = await wp.trashEntry(4, creds);
+  assert.equal(e.status, "trash");
+  assert.equal(f.calls[0].init.method, "DELETE");
+  assert.equal(f.calls[0].url, "https://x/wp-json/wp/v2/encyclopedia/4");
+  await assert.rejects(wp.trashEntry(4, creds), WpError);
+});

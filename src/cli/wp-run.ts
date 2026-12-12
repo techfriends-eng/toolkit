@@ -18,6 +18,10 @@ const USAGE = `toolkit-wp <команда> [опции]
   create       --type T --title X --slug S --content-file F|- [--featured-media N]
                [--categories-json '[1,2]'] [--meta-json '{...}'] [--only-accepted-meta]
                (всегда status=draft)                → id, link
+  update       --type T --id N --content-file F|- [--title X] [--featured-media N]
+               [--meta-json '{...}'] [--only-accepted-meta]
+               (slug и статус не трогает; без --title заголовок как есть) → id, link
+  trash        --type T --id N                      (в корзину, без force) → id
   publish      --type T --id N [--date-gmt ISO]     → link
   dates        --type T --after ISO                 → date_gmt по строке
   upload-media --file F --filename N --alt A [--content-type image/jpeg] → id, source_url
@@ -100,6 +104,21 @@ export async function runWpCli(io: WpCliIo): Promise<number> {
     if (!baseUrl) throw new UsageError("нужен --base-url или WP_BASE_URL");
     const postType = typeof v.type === "string" && v.type ? v.type : "posts";
     const wp = createWp({ baseUrl, postType, fetch: io.fetch });
+    const featuredMedia = (): number | undefined =>
+      v["featured-media"] ? int("featured-media") : undefined;
+    /** `--meta-json`; с `--only-accepted-meta` — без ключей, которых REST типа не принимает (в stderr). */
+    const meta = async (): Promise<Record<string, string>> => {
+      const m = json<Record<string, string>>("meta-json", {});
+      if (!v["only-accepted-meta"] || Object.keys(m).length === 0) return m;
+      const accepted = new Set(await wp.restMetaKeys().catch(() => [] as string[]));
+      const skipped = Object.keys(m).filter((k) => !accepted.has(k));
+      if (skipped.length) {
+        io.err(
+          `seo_meta_skipped: ${skipped.sort().join(", ")} (REST ${postType} их не принимает)\n`,
+        );
+      }
+      return Object.fromEntries(Object.entries(m).filter(([k]) => accepted.has(k)));
+    };
 
     switch (cmd) {
       case "find": {
@@ -114,31 +133,40 @@ export async function runWpCli(io: WpCliIo): Promise<number> {
         return 0;
       }
       case "create": {
-        let meta = json<Record<string, string>>("meta-json", {});
-        if (v["only-accepted-meta"] && Object.keys(meta).length > 0) {
-          const accepted = new Set(await wp.restMetaKeys().catch(() => [] as string[]));
-          const skipped = Object.keys(meta).filter((k) => !accepted.has(k));
-          if (skipped.length) {
-            io.err(
-              `seo_meta_skipped: ${skipped.sort().join(", ")} (REST ${postType} их не принимает)\n`,
-            );
-          }
-          meta = Object.fromEntries(Object.entries(meta).filter(([k]) => accepted.has(k)));
-        }
-        const fm = v["featured-media"];
         const e = await wp.createEntry(
           {
             title: need("title"),
             slug: need("slug"),
             contentHtml: await io.readFile(need("content-file")),
-            featuredMedia: typeof fm === "string" && fm ? Number(fm) : undefined,
+            featuredMedia: featuredMedia(),
             categories: json<number[] | undefined>("categories-json", undefined),
-            meta,
+            meta: await meta(),
             status: "draft",
           },
           await creds(),
         );
         lines(e.id, e.link);
+        return 0;
+      }
+      case "update": {
+        const id = int("id");
+        const title = v.title;
+        const e = await wp.updateEntry(
+          id,
+          {
+            title: typeof title === "string" && title ? title : undefined,
+            contentHtml: await io.readFile(need("content-file")),
+            featuredMedia: featuredMedia(),
+            meta: await meta(),
+          },
+          await creds(),
+        );
+        lines(e.id, e.link);
+        return 0;
+      }
+      case "trash": {
+        const e = await wp.trashEntry(int("id"), await creds());
+        lines(e.id);
         return 0;
       }
       case "publish": {
