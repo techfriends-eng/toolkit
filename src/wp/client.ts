@@ -179,6 +179,20 @@ export function createWp(opts: {
       return writeEntry(`${type}/${id}`, payload, creds, "updateEntry", [200]);
     },
 
+    /**
+     * В корзину: DELETE без `force`, запись восстанавливается из админки. Ответ — запись со статусом
+     * `trash`; другой статус — ошибка, а не тихий успех. Тип без корзины WordPress отклоняет с 501.
+     */
+    async trashEntry(id: number, creds: WpCredentials): Promise<WpEntry> {
+      const { status, text } = await wpFetch(`${type}/${id}`, creds, { method: "DELETE" });
+      if (status !== 200) throw new WpError("trashEntry", status, text);
+      const entry = toEntry(parseJson(text, "trashEntry", status) as Record<string, unknown>);
+      if (entry.status !== "trash") {
+        throw new WpError("trashEntry: запись не в корзине", status, text);
+      }
+      return entry;
+    },
+
     /** Статус записи — защитная проверка перед публикацией: тронутую руками запись не публикуем. */
     async getEntryStatus(id: number, creds: WpCredentials): Promise<WpEntry> {
       const { status, text } = await wpFetch(

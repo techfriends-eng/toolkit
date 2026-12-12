@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-12
+
+### Добавлено
+- `toolkit-wp update --type T --id N --content-file F|- [--title X] [--featured-media N] [--meta-json '{}']
+  [--only-accepted-meta]` → `id`, `link`. Поверх `updateEntry`: тело, обложка и meta живой записи; slug и статус
+  не трогает, без `--title` заголовок остаётся как есть. Нужно режиму rewrite Wiki: переписанная статья уходит в
+  тот же пост, URL не меняется.
+- `toolkit-wp trash --type T --id N` → `id` и `wp.trashEntry(id, creds)`: DELETE без `force`, запись уходит в
+  корзину и восстанавливается из админки. Ответ не со статусом `trash` — ошибка. Для черновика-превью rewrite.
+
+### Изменено
+- `toolkit-wp create`: `--featured-media` не целое число — код 2 (раньше уходил `NaN`).
+
 ## [0.17.0] — 2026-12-12
 
 ### Добавлено
