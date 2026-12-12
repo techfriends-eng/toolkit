@@ -11,7 +11,10 @@
   (`runuser -u <имя> -- test -r`), иначе crit с подсказкой про `640 root:<имя>`. Файлы находятся сами: env, для
   которых в системе есть одноимённый пользователь; `MONITOR_ENV_FILES` задаёт список явно, `MONITOR_ENV_SKIP`
   исключает. Зачем: 11.12 18:45 bds-offers упал на `Permission denied` после ручной правки env, и сбой висел до
-  следующего такта (план мониторинга 12.12, MON-02, F-01). Тесты без root — `envread.test.sh`, в selfcheck и CI.
+  следующего такта (план мониторинга 12.12, MON-02, F-01). Не от root проверка не идёт (warn `env`, без ложных
+  crit); crit по одному файлу пользователя не перекрывается ok по другому. Перед раскаткой — `sudo CHECK_DRY=1
+  /opt/monitoring/check.sh | grep ^env`, лишние системные env — в `MONITOR_ENV_SKIP`. Тесты без root —
+  `envread.test.sh`, в selfcheck и CI.
 
 ## [0.16.1] — 2026-12-01
 

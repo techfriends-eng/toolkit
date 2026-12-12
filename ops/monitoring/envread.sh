@@ -14,9 +14,9 @@
 # Пары «пользователь:файл» для проверки. $1 — каталог (для тестов, по умолчанию /etc).
 envread_pairs() {
   local dir=${1:-/etc} f u
-  if [ -n "${MONITOR_ENV_FILES:-}" ]; then
-    tr -s "[:space:]" "\n" <<<"$MONITOR_ENV_FILES" | grep -v "^$"
-    return
+  if [[ ${MONITOR_ENV_FILES:-} =~ [^[:space:]] ]]; then
+    tr -s "[:space:]" "\n" <<<"$MONITOR_ENV_FILES" | grep -v "^$" || true
+    return 0
   fi
   for f in "$dir"/*.env; do
     [ -e "$f" ] || continue
@@ -28,16 +28,31 @@ envread_pairs() {
 }
 
 # Читает ли пользователь файл. Отдельной функцией — чтобы тест подменил её без sudo.
-envread_can() { runuser -u "$1" -- test -r "$2" 2>/dev/null; }
+# runuser лежит в /sbin: у таймера PATH systemd, у ручного запуска его может не быть.
+envread_can() {
+  local ru
+  ru=$(command -v runuser || echo /sbin/runuser)
+  "$ru" -u "$1" -- test -r "$2" 2>/dev/null
+}
 
 envread_check() {
   local pair u f
+  # Проверка от чужого имени нужна root (таймер так и идёт). Ручной запуск не от root дал бы ложные crit.
+  if [ "${ENVREAD_UID:-$(id -u)}" != 0 ]; then
+    note env warn "проверка env пропущена: check.sh запущен не от root" "sudo CHECK_DRY=1 /opt/monitoring/check.sh"
+    return 0
+  fi
   while IFS= read -r pair; do
     [ -n "$pair" ] || continue
+    if [[ $pair != *:* ]]; then
+      note env warn "MONITOR_ENV_FILES: «$pair» без «пользователь:»" "формат: bds-offers:/etc/bds-offers.env"
+      continue
+    fi
     u=${pair%%:*}
     f=${pair#*:}
     if envread_can "$u" "$f"; then
-      note "env:$u" ok "$f читается"
+      # Несколько файлов одного пользователя: crit по первому не перекрывается ok по второму.
+      [ "${SEV[env:$u]:-}" = crit ] || note "env:$u" ok "$f читается"
     else
       note "env:$u" crit "$f не читается пользователем $u" \
         "ls -l $f  # ожидается 640 root:$u; sudo chown root:$u $f && sudo chmod 640 $f"

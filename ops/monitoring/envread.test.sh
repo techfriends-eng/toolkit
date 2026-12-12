@@ -34,9 +34,20 @@ got=$(MONITOR_ENV_FILES='' MONITOR_ENV_SKIP="$me" envread_pairs "$tmp")
 got=$(MONITOR_ENV_FILES='a:/x b:/y' envread_pairs "$tmp")
 [ "$got" = $'a:/x\nb:/y' ] && ok "явный список" || bad "явный список" "$got"
 
+got=$(MONITOR_ENV_FILES='   ' envread_pairs "$tmp")
+[ "$got" = "$me:$tmp/$me.env" ] && ok "пробелы в MONITOR_ENV_FILES — автопоиск" || bad "пробелы — автопоиск" "$got"
+
+# Не root — warn вместо ложных crit.
+ENVREAD_UID=1000 MONITOR_ENV_FILES='x:/etc/x.env' envread_check
+[ "${SEV[env]:-}" = warn ] && [ -z "${SEV[env:x]:-}" ] && ok "не root → warn env" || bad "не root → warn env" "${SEV[env]:-}"
+unset 'SEV[env]'
+
 # Читается — ok; не читается — crit с подсказкой про права.
-envread_can() { [ "$2" != /etc/bad.env ]; }
-MONITOR_ENV_FILES='good:/etc/good.env bad:/etc/bad.env' envread_check
+export ENVREAD_UID=0
+envread_can() { [ "$2" != /etc/bad.env ] && [ "$2" != /etc/bad2.env ]; }
+MONITOR_ENV_FILES='good:/etc/good.env bad:/etc/bad.env two:/etc/bad2.env two:/etc/ok2.env junk' envread_check
+[ "${SEV[env:two]:-}" = crit ] && ok "crit не перекрыт ok того же пользователя" || bad "crit перекрыт" "${SEV[env:two]:-}"
+[ "${SEV[env]:-}" = warn ] && ok "запись без «:» → warn" || bad "запись без «:» → warn" "${SEV[env]:-}"
 [ "${SEV[env:good]:-}" = ok ] && ok "читается → ok" || bad "читается → ok" "${SEV[env:good]:-}"
 [ "${SEV[env:bad]:-}" = crit ] && ok "не читается → crit" || bad "не читается → crit" "${SEV[env:bad]:-}"
 [[ "${HINT[env:bad]:-}" == *"640 root:bad"* ]] && ok "подсказка" || bad "подсказка" "${HINT[env:bad]:-}"
