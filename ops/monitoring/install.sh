@@ -25,9 +25,23 @@ if [ "${1:-}" = "--alert-only" ]; then
   exit 0
 fi
 install -d -m 750 -g monitoring /opt/monitoring/checks.d
-install -m 750 -g monitoring "$HERE/check.sh" "$HERE/summary.sh" "$HERE/openrouter.sh" "$HERE/envread.sh" "$HERE/alert.sh" /opt/monitoring/
+install -m 750 -g monitoring "$HERE/check.sh" "$HERE/summary.sh" "$HERE/openrouter.sh" "$HERE/envread.sh" "$HERE/jobs.sh" "$HERE/alert.sh" /opt/monitoring/
 install -m 755 "$HERE/runjob.sh" /opt/monitoring/
-install -m 644 "$HERE/README.md" "$HERE/req_mon.md" /opt/monitoring/
+install -m 644 "$HERE/README.md" "$HERE/req_mon.md" "$HERE/job_schedule.sql" /opt/monitoring/
+# Колонка job_schedule.fail_threshold (MON-03). Нет Postgres или таблицы — пропуск: jobs.sh работает и без колонки.
+# shellcheck source=/dev/null  # env хоста, в репо его нет
+MON_DB=$(. /etc/monitoring.env 2>/dev/null; echo "${MONITORING_DB:-stackradar}")
+# Файл берётся из /opt/monitoring: клон в домашнем каталоге (0750) пользователю postgres не виден.
+if sql_err=$(sudo -u postgres psql -qtAX -v ON_ERROR_STOP=1 -d "$MON_DB" -f /opt/monitoring/job_schedule.sql 2>&1 >/dev/null); then
+  if [ "$(sudo -u postgres psql -qtAX -d "$MON_DB" -c "select count(*) from information_schema.columns where table_name = 'job_schedule' and column_name = 'fail_threshold'" 2>/dev/null)" = 1 ]; then
+    echo "job_schedule.fail_threshold: есть в $MON_DB"
+  else
+    echo "job_schedule.fail_threshold: таблицы job_schedule в $MON_DB нет, пропуск (порог по умолчанию)"
+  fi
+else
+  echo "ВНИМАНИЕ: job_schedule.sql не применён в $MON_DB — действует порог по умолчанию: ${sql_err:-нет вывода}" >&2
+  echo "  вручную: sudo -u postgres psql -d $MON_DB -f /opt/monitoring/job_schedule.sql" >&2
+fi
 install -m 644 "$HERE"/alert@.service "$HERE"/host-check.service "$HERE"/host-check.timer /etc/systemd/system/
 # Ежедневная сводка убрана в 0.8.0: тишина = норма, в Telegram только смена на warn/crit.
 if [ -e /etc/systemd/system/host-summary.timer ]; then

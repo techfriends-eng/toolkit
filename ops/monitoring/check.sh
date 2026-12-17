@@ -10,7 +10,7 @@
 # своих проектов, ops/checks.d/), им доступны note, grade, grade_low и $DB.
 #
 # /etc/monitoring.env:
-#   MONITORING_DB   БД с job_runs/job_schedule/host_checks (по умолчанию stackradar)
+#   MONITORING_DB   БД с job_runs/job_schedule/host_checks (по умолчанию stackradar); порог провалов — jobs.sh
 #   MONITOR_UNITS   юниты, которые обязаны быть активны (через пробел)
 #   MONITOR_REPOS   рабочие деревья git, где ищутся незапушенные коммиты (через пробел)
 #   MONITOR_NAME    имя хоста в сообщениях (по умолчанию hostname)
@@ -89,32 +89,11 @@ else
   note pg crit "нет соединения" "sudo systemctl status postgresql --no-pager"
 fi
 
-# --- задачи по расписанию: не пропустили ли свой запуск ----------------------
-# Ожидаемый интервал — job_schedule. warn — нет удачного прогона дольше двух интервалов, crit — четырёх.
-# Задача без единого прогона — отдельный статус, а не «ok» (gotchas/monitoring.md#never-ran).
-while IFS='|' read -r job mins ago_min; do
-  [ -z "$job" ] && continue
-  ago_min=${ago_min:-99999}
-  w=$((mins * 2))
-  c=$((mins * 4))
-  if [ "$ago_min" = 99999 ]; then
-    note "job:$job" ok "прогонов ещё не было"
-    continue
-  fi
-  if [ "$ago_min" -ge "$c" ] 2>/dev/null; then
-    sv=crit
-  elif [ "$ago_min" -ge "$w" ] 2>/dev/null; then
-    sv=warn
-  else sv=ok; fi
-  note "job:$job" "$sv" "успех $((ago_min / 60)) ч $((ago_min % 60)) мин назад (ждём каждые ${mins} мин)" \
-    "sudo -u postgres psql -d $DB -c \"select * from job_runs where job='$job' order by id desc limit 5\""
-done < <(psql_db -F'|' -c "
-  select s.job, s.interval_min,
-         coalesce(round(extract(epoch from now() - max(r.finished_at))/60)::int, 99999)
-    from job_schedule s
-    left join job_runs r on r.job = s.job and r.exit_code = 0
-   where s.enabled
-   group by s.job, s.interval_min" 2>/dev/null)
+# --- задачи по расписанию: пропуск запуска и провалы подряд (MON-03) ---------
+# Просрочка — два и четыре интервала job_schedule; провалы подряд — порог fail_threshold. Логика — jobs.sh.
+# shellcheck source=/dev/null  # рядом с check.sh
+. "$(dirname "$0")/jobs.sh"
+jobs_check
 
 # --- сертификат --------------------------------------------------------------
 left=""
