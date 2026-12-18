@@ -23,6 +23,13 @@
   (`AGENT_ORPHAN_GRACE_MIN`); пропавший каталог из `AGENT_RUNS_DIRS` виден, `agent:pending` пишется всегда;
   crontab читается без SIGPIPE под `pipefail`. Сквозной тест профиля без БД и тени — `checklite.test.sh`.
 
+### Отменено
+- Коммит 1dce00a «общая база на несколько хостов и сторож чужой тишины» (`MON_DB_URL`, `MONITOR_REMOTE_HOSTS`,
+  `remote_writer_setup.sh`) попал в main прямым пушем без PR и ревью и в 0.20.0 не входит. Ревью Antigravity (18.12,
+  запуск `20261218T102406-gate02-bd1b`): `alter table` с `AccessExclusiveLock` на каждом запуске `runjob.sh` на auto08,
+  `jobs.sh` без фильтра по `host`, общий пароль роли и правка `pg_hba.conf` без проверок, пароль в argv. Исходный
+  коммит сохранён в ветке `chore/monitoring-env-template` (d648209); возвращать — отдельным PR с исправлениями.
+
 ### Изменено
 - Полный профиль (auto08) не меняется: новые ветки включаются только переменными в `/etc/monitoring.env`.
 
