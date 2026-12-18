@@ -32,7 +32,12 @@ sql=$(state_sink_sql wsa100 "$tmp/state")
 [[ $sql == *"on p.host = 'wsa100' and p.key = c.key"* && $sql == *"on conflict (host, key)"* ]] && ok "смены и upsert в пределах хоста" || bad "host" "$sql"
 
 state_sink_sql "ws'a" "$tmp/state" >/dev/null 2>&1
-[ $? = 2 ] && ok "недопустимое имя хоста — отказ" || bad "имя хоста" "код $?"
+rc=$?
+[ "$rc" = 2 ] && ok "недопустимое имя хоста — отказ" || bad "имя хоста" "код $rc"
+
+printf 'disk=ok\nmem=warn' >"$tmp/nonl"
+sql=$(state_sink_sql wsa100 "$tmp/nonl")
+[[ $sql == *"('disk', 'ok'), ('mem', 'warn')"* ]] && ok "последняя строка без перевода строки не теряется" || bad "без \\n" "$sql"
 
 : >"$tmp/empty"
 state_sink_sql wsa100 "$tmp/empty" >/dev/null 2>&1 && bad "пустой state" "код 0" || ok "пустой state — SQL не строится"

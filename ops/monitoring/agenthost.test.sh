@@ -36,7 +36,8 @@ agenthost_crontab() {
   local v="CRON_$1"
   printf '%s\n' "${!v:-}"
 }
-now=$(date +%s)
+export AGENTHOST_NOW
+AGENTHOST_NOW=$(date +%s)
 
 # Всё выключено — ключей нет.
 reset
@@ -48,21 +49,29 @@ runs="$tmp/a/runs"
 mkdir -p "$runs/r-live" "$runs/r-dead" "$runs/r-new" "$runs/r-old" "$runs/r-done"
 echo 111 >"$runs/r-live/.running"
 echo 222 >"$runs/r-dead/.running"
+touch -d '10 minutes ago' "$runs/r-dead/.running"
+mkdir -p "$runs/r-starting" "$runs/r-justdied" "$runs/r-empty-old" "$runs/r-zero"
+: >"$runs/r-starting/.running"                 # PID ещё не записан
+echo 333 >"$runs/r-justdied/.running"          # процесс вышел, cleanup ещё не прошёл
+: >"$runs/r-empty-old/.running"
+touch -d '10 minutes ago' "$runs/r-empty-old/.running"
+printf ' 0 \n' >"$runs/r-zero/.running"         # kill -0 0 «жив» всегда
+touch -d '10 minutes ago' "$runs/r-zero/.running"
 touch "$runs/r-new/.pending"
 touch -d '2 hours ago' "$runs/r-old/.pending"
 reset
 AGENT_RUNS_DIRS="$tmp/a $tmp/nope" agenthost_check
-[ "${SEV[agent:orphaned]}" = warn ] && [[ ${VAL[agent:orphaned]} == *"1 — r-dead" ]] && ok "оборванный запуск" || bad "оборванный запуск" "${VAL[agent:orphaned]:-}"
+[ "${SEV[agent:orphaned]}" = warn ] && [[ ${VAL[agent:orphaned]} == *"нет каталога runs в: $tmp/nope; оборванных: 3 — r-dead r-empty-old r-zero" ]] && ok "оборванные: мёртвый, пустой и нулевой PID; свежие не считаются; пропавший каталог виден" || bad "оборванный запуск" "${VAL[agent:orphaned]:-}"
 [ "${SEV[agent:pending]}" = warn ] && [[ ${VAL[agent:pending]} == *": 1" ]] && ok ".pending старше часа" || bad ".pending" "${VAL[agent:pending]:-}"
 
-rm "$runs/r-dead/.running" "$runs/r-old/.pending"
+rm "$runs/r-dead/.running" "$runs/r-old/.pending" "$runs/r-empty-old/.running" "$runs/r-zero/.running"
 reset
 AGENT_RUNS_DIRS="$tmp/a" agenthost_check
 [ "${SEV[agent:orphaned]}" = ok ] && [ "${SEV[agent:pending]}" = ok ] && ok "чистый каталог — ok" || bad "чистый каталог" "${SEV[agent:orphaned]} ${SEV[agent:pending]}"
 
 reset
 AGENT_RUNS_DIRS="$tmp/nope" agenthost_check
-[ "${SEV[agent:orphaned]}" = warn ] && [ -z "${SEV[agent:pending]:-}" ] && ok "каталога нет — warn, а не тишина" || bad "каталога нет" "${SEV[agent:orphaned]:-}"
+[ "${SEV[agent:orphaned]}" = warn ] && [ "${SEV[agent:pending]:-}" = ok ] && ok "каталога нет — warn, agent:pending пишется" || bad "каталога нет" "${SEV[agent:orphaned]:-}"
 
 # Crontab: закомментированная строка не считается.
 reset

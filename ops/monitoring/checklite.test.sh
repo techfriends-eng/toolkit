@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# A && ok || bad безопасно: ok и bad не падают.
+# shellcheck disable=SC2015
+# Сквозной тест check.sh в профиле без Postgres (MONITORING_NO_DB=1) и «тени» MONITOR_SHADOW: без root,
+# без /etc/monitoring.env и без Telegram. Запуск: bash ops/monitoring/checklite.test.sh
+set -uo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+fails=0
+ok() { echo "ok   $1"; }
+bad() {
+  echo "FAIL $1 — получено: $2"
+  fails=$((fails + 1))
+}
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cat >"$tmp/alert" <<ALERT
+#!/usr/bin/env bash
+printf '%s\n' "\$2" >>"$tmp/sent"
+ALERT
+chmod +x "$tmp/alert"
+# Файл, в имя которого раскрылся бы шаблон «a*» при globbing по рабочему каталогу.
+mkdir "$tmp/cwd" && touch "$tmp/cwd/abc"
+
+run() { # доп. переменные окружения передаются через env
+  (cd "$tmp/cwd" && env MONITORING_NO_DB=1 MONITOR_NAME=testhost MONITORING_STATE_DIR="$tmp/state" \
+    MONITORING_ALERT_CMD="$tmp/alert" AGENT_RUNS_DIRS="$tmp/nope" MONITORING_STATE_SINK="cat >'$tmp/sql'" \
+    "$@" bash "$HERE/check.sh" 2>"$tmp/err")
+}
+
+out=$(run MONITOR_SHADOW="a* nomatch")
+[[ $out == worst=warn* ]] && ok "прогон без Postgres доходит до итоговой строки" || bad "итог" "$out $(cat "$tmp/err")"
+grep -q 'psql\|unbound' "$tmp/err" && bad "без обращений к Postgres и unbound" "$(cat "$tmp/err")" || ok "без обращений к Postgres и unbound variable"
+grep -q '^agent:orphaned=warn$' "$tmp/state/state" && ok "ключ в тени попал в state" || bad "state" "$(cat "$tmp/state/state" 2>/dev/null)"
+grep -qs 'agent:orphaned' "$tmp/sent" && bad "ключ в тени ушёл в Telegram" "$(cat "$tmp/sent")" || ok "ключ в тени не ушёл в Telegram (шаблон не раскрыт именами файлов)"
+grep -q "('agent:orphaned', 'warn')" "$tmp/sql" && grep -q "'testhost'" "$tmp/sql" && ok "состояние отдано приёмнику с host" || bad "приёмник" "$(cat "$tmp/sql" 2>/dev/null)"
+grep -q '^pg=\|^job:' "$tmp/state/state" && bad "ключи pg/job в профиле без БД" "$(cat "$tmp/state/state")" || ok "ключей pg и job нет"
+
+rm -rf "$tmp/state" "$tmp/sent"
+run >/dev/null
+grep -qs 'agent:orphaned' "$tmp/sent" && ok "без тени тот же ключ уходит тревогой" || bad "без тени" "$(cat "$tmp/sent" 2>/dev/null)"
+
+[ "$fails" = 0 ] && echo "все тесты прошли" || { echo "провалов: $fails"; exit 1; }

@@ -41,6 +41,7 @@ check "ops/monitoring/envread.test.sh" bash ops/monitoring/envread.test.sh
 check "ops/monitoring/jobs.test.sh" bash ops/monitoring/jobs.test.sh
 check "ops/monitoring/agenthost.test.sh" bash ops/monitoring/agenthost.test.sh
 check "ops/monitoring/statesink.test.sh" bash ops/monitoring/statesink.test.sh
+check "ops/monitoring/checklite.test.sh" bash ops/monitoring/checklite.test.sh
 check "VERSION = package.json" versions_agree
 
 exit "$fail"

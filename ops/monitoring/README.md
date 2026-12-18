@@ -81,6 +81,7 @@
 Ключи `agent:orphaned`, `agent:pending`, `agent:queue_cron`, `agent:tasks_fresh` — `agenthost.sh`. Состояние уходит в
 `health.check_state` надзора со своим `host` (`statesink.sh`): `check.sh` собирает SQL и отдаёт его команде
 `MONITORING_STATE_SINK` на stdin, доступ к базе — дело хоста. Сбой выгрузки пишется в журнал и тревогой не считается.
+`MONITOR_SHADOW` глушит только Telegram: crit в тени по-прежнему даёт `worst=crit` и `/fail` в healthchecks.io.
 Приёмка: `sudo systemctl stop mcp-wsa-ro` — тревога `unit:mcp-wsa-ro` в «Логи» не позже чем через 620 с.
 
 ## Повторные тревоги

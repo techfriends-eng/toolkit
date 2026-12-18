@@ -15,12 +15,12 @@
 # SQL одной командой: смены уровня в check_events и upsert в check_state. $1 — host, $2 — state-файл.
 # Строки не вида «ключ=ok|warn|crit» и ключи с символами вне [A-Za-z0-9_.:@/-] пропускаются: значения идут в SQL текстом.
 state_sink_sql() {
-  local host=$1 file=$2 k l rows=""
+  local host=$1 file=$2 k l line rows=""
   [[ $host =~ ^[A-Za-z0-9_.-]+$ ]] || {
     echo "statesink: недопустимое имя хоста «$host»" >&2
     return 2
   }
-  while IFS= read -r line; do
+  while IFS= read -r line || [ -n "$line" ]; do
     k=${line%=*}
     l=${line##*=}
     [[ $line == *=* && $k =~ ^[A-Za-z0-9_.:@/-]+$ && $l =~ ^(ok|warn|crit)$ ]] || continue

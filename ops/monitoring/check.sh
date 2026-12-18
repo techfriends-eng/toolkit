@@ -19,7 +19,8 @@
 #   MONITOR_ENV_FILES, MONITOR_ENV_SKIP — какие /etc/<svc>.env проверять на чтение, см. envread.sh
 #   MONITORING_NO_DB=1   хост без Postgres (wsa100, gate02; MON-08): без проверки pg, сторожа задач и host_checks
 #   MONITOR_SHADOW       шаблоны ключей через пробел (agent:* mcp:*): смена состояния пишется в журнал и state,
-#                        но в Telegram не уходит — «тень» для новых проверок
+#                        но в Telegram не уходит — «тень» для новых проверок. Глушится только Telegram:
+#                        crit в тени по-прежнему даёт worst=crit и /fail в healthchecks.io
 #   MONITORING_HOST, MONITORING_STATE_SINK — выгрузка состояния в health.check_state, см. statesink.sh
 #   AGENT_RUNS_DIRS, AGENT_QUEUE_CRON_USERS, AGENT_TASKS_CHECKOUTS — проверки хоста агентов, см. agenthost.sh
 set -uo pipefail
@@ -29,7 +30,8 @@ set -uo pipefail
 DB="${MONITORING_DB:-stackradar}"
 NAME="${MONITOR_NAME:-$(hostname)}"
 CHECKS_DIR="${CHECKS_DIR:-/opt/monitoring/checks.d}"
-STATE_DIR=/var/lib/monitoring
+STATE_DIR=${MONITORING_STATE_DIR:-/var/lib/monitoring} # переопределяется только в тестах
+ALERT_CMD=${MONITORING_ALERT_CMD:-/opt/monitoring/alert.sh} # то же
 STATE="$STATE_DIR/state"
 SUMMARY_MODE=0
 [ "${1:-}" = "--summary" ] && SUMMARY_MODE=1
@@ -221,8 +223,11 @@ touch "$STATE"
 changed=""
 shadowed() { # ключ -> 0, если он под шаблоном MONITOR_SHADOW
   local pat
-  # shellcheck disable=SC2254  # шаблон и должен раскрываться
-  for pat in ${MONITOR_SHADOW:-}; do case "$1" in $pat) return 0 ;; esac; done
+  local -a pats
+  # read -ra, а не «for pat in $MONITOR_SHADOW»: иначе шаблон раскрылся бы именами файлов рабочего каталога.
+  read -ra pats <<<"${MONITOR_SHADOW:-}"
+  # shellcheck disable=SC2254  # шаблон и должен сопоставляться с ключом
+  for pat in "${pats[@]}"; do case "$1" in $pat) return 0 ;; esac; done
   return 1
 }
 : >"$STATE_DIR/state.new"
@@ -282,9 +287,9 @@ fi
 # --- отправка ----------------------------------------------------------------
 if [ "$SUMMARY_MODE" = 1 ]; then
   body=$(render_summary)
-  /opt/monitoring/alert.sh "" "$body"
+  "$ALERT_CMD" "" "$body"
 elif [ -n "$changed" ]; then
-  /opt/monitoring/alert.sh "" "Состояние ${NAME} изменилось:${changed}"
+  "$ALERT_CMD" "" "Состояние ${NAME} изменилось:${changed}"
 fi
 
 # --- внешний свидетель -------------------------------------------------------

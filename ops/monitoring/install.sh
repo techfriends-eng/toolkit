@@ -32,12 +32,14 @@ install -m 750 -g monitoring "$HERE/check.sh" "$HERE/summary.sh" "$HERE/openrout
 if [ "${1:-}" = "--lite" ]; then
   # Без Postgres: нет учёта задач (runjob, job_schedule). Такт 7 минут: остановленный юнит виден быстрее 620 с
   # (приёмка MON-08), и такт не совпадает с 15-минутными тактами auto08.
-  grep -qs '^MONITORING_NO_DB=1' /etc/monitoring.env ||
+  [ -r /etc/monitoring.env ] && ! grep -q '^MONITORING_NO_DB=1' /etc/monitoring.env &&
     echo "ВНИМАНИЕ: в /etc/monitoring.env нет MONITORING_NO_DB=1 — check.sh будет искать Postgres" >&2
   install -m 644 "$HERE/README.md" "$HERE/req_mon.md" /opt/monitoring/
   install -m 644 "$HERE"/alert@.service "$HERE"/host-check.service "$HERE"/host-check.timer /etc/systemd/system/
   install -d -m 755 /etc/systemd/system/host-check.timer.d
-  printf '[Timer]\nOnBootSec=3min\nOnUnitActiveSec=\nOnUnitActiveSec=7min\n' >/etc/systemd/system/host-check.timer.d/lite.conf
+  # Пустое значение сбрасывает ВЕСЬ список таймеров юнита (man systemd.timer), поэтому сброс идёт первой строкой.
+  printf '[Timer]\nOnUnitActiveSec=\nOnBootSec=3min\nOnUnitActiveSec=7min\n' >/etc/systemd/system/host-check.timer.d/lite.conf
+  chmod 644 /etc/systemd/system/host-check.timer.d/lite.conf
   systemctl daemon-reload
   systemctl enable --now host-check.timer >/dev/null
   systemctl restart host-check.timer
@@ -47,7 +49,12 @@ if [ "${1:-}" = "--lite" ]; then
   exit 0
 fi
 # Полный профиль после --lite: такт возвращается к 15 минутам.
-rm -rf /etc/systemd/system/host-check.timer.d/lite.conf
+was_lite=0
+if [ -e /etc/systemd/system/host-check.timer.d/lite.conf ]; then
+  was_lite=1
+  rm -f /etc/systemd/system/host-check.timer.d/lite.conf
+  rmdir /etc/systemd/system/host-check.timer.d 2>/dev/null || true
+fi
 install -m 755 "$HERE/runjob.sh" /opt/monitoring/
 install -m 644 "$HERE/README.md" "$HERE/req_mon.md" "$HERE/job_schedule.sql" /opt/monitoring/
 # Колонка job_schedule.fail_threshold (MON-03). Нет Postgres или таблицы — пропуск: jobs.sh работает и без колонки.
@@ -72,6 +79,7 @@ if [ -e /etc/systemd/system/host-summary.timer ]; then
 fi
 systemctl daemon-reload
 systemctl enable --now host-check.timer >/dev/null
+[ "$was_lite" = 0 ] || systemctl restart host-check.timer
 # Версия комплекта — для сверки, что на хосте стоит то, что в репо.
 cp "$HERE/../../VERSION" /opt/monitoring/VERSION 2>/dev/null || true
 echo "установлено в /opt/monitoring, версия $(cat /opt/monitoring/VERSION 2>/dev/null || echo ?)"
