@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [0.20.0] — 2026-12-18
+
+### Добавлено
+- `ops/monitoring`: профиль хоста агентов без Postgres — `install.sh --lite` и `MONITORING_NO_DB=1` (план
+  мониторинга 12.12, MON-08, F-03). `check.sh` пропускает проверку `pg`, сторож задач и `host_checks`; такт 7 минут,
+  чтобы остановленный юнит был виден быстрее 620 с. Для wsa100 и gate02.
+- `agenthost.sh`: ключи `agent:orphaned` (запуск `agent-run` с `.running`, а процесса нет), `agent:pending`
+  (`.pending` старше часа — запись не дослана в журнал), `agent:queue_cron` (строка `agent-queue` в crontab),
+  `agent:tasks_fresh` (последний fetch checkout `agent-tasks`). Включаются переменными `AGENT_*`.
+- `statesink.sh`: состояние хоста без надзора уходит в `health.check_state` с `host` — `check.sh` собирает SQL и
+  отдаёт его команде `MONITORING_STATE_SINK`. Смены уровня пишутся в `health.check_events`, как у надзора.
+- `MONITOR_SHADOW`: шаблоны ключей «в тени» — смена состояния пишется в журнал и state, в Telegram не уходит.
+
+### Изменено
+- Полный профиль (auto08) не меняется: новые ветки включаются только переменными в `/etc/monitoring.env`.
+
 ## [0.19.0] — 2026-12-17
 
 ### Добавлено

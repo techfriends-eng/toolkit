@@ -17,6 +17,11 @@
 #   CONSOLE_URL, CONSOLE_EXPECT (по умолчанию 401), CERT_PATH, HC_PING_URL — проверка выключена, если пусто
 #   OPENROUTER_KEY_FILE, OPENROUTER_WARN_USD (5), OPENROUTER_CRIT_USD (1) — баланс OpenRouter, см. openrouter.sh
 #   MONITOR_ENV_FILES, MONITOR_ENV_SKIP — какие /etc/<svc>.env проверять на чтение, см. envread.sh
+#   MONITORING_NO_DB=1   хост без Postgres (wsa100, gate02; MON-08): без проверки pg, сторожа задач и host_checks
+#   MONITOR_SHADOW       шаблоны ключей через пробел (agent:* mcp:*): смена состояния пишется в журнал и state,
+#                        но в Telegram не уходит — «тень» для новых проверок
+#   MONITORING_HOST, MONITORING_STATE_SINK — выгрузка состояния в health.check_state, см. statesink.sh
+#   AGENT_RUNS_DIRS, AGENT_QUEUE_CRON_USERS, AGENT_TASKS_CHECKOUTS — проверки хоста агентов, см. agenthost.sh
 set -uo pipefail
 # shellcheck source=/dev/null  # env хоста, в репо его нет
 [ -f /etc/monitoring.env ] && . /etc/monitoring.env
@@ -80,20 +85,23 @@ note disk "$(grade "$disk" 75 88)" "${disk}%" "du -xh --max-depth=2 / | sort -h 
 mem=$(free -m | awk '/^Mem:/{print $7}')
 note mem "$(grade_low "$mem" 300 120)" "${mem} МБ доступно" "ps aux --sort=-%mem | head"
 
-# --- Postgres ----------------------------------------------------------------
-t0=$(date +%s)
-if psql_db -c 'select 1' >/dev/null 2>&1; then
-  t=$(($(date +%s) - t0))
-  note pg "$(grade "$t" 2 8)" "select 1 за ${t} с"
-else
-  note pg crit "нет соединения" "sudo systemctl status postgresql --no-pager"
-fi
+NO_DB=${MONITORING_NO_DB:-}
+if [ -z "$NO_DB" ]; then
+  # --- Postgres ----------------------------------------------------------------
+  t0=$(date +%s)
+  if psql_db -c 'select 1' >/dev/null 2>&1; then
+    t=$(($(date +%s) - t0))
+    note pg "$(grade "$t" 2 8)" "select 1 за ${t} с"
+  else
+    note pg crit "нет соединения" "sudo systemctl status postgresql --no-pager"
+  fi
 
-# --- задачи по расписанию: пропуск запуска и провалы подряд (MON-03) ---------
-# Просрочка — два и четыре интервала job_schedule; провалы подряд — порог fail_threshold. Логика — jobs.sh.
-# shellcheck source=/dev/null  # рядом с check.sh
-. "$(dirname "$0")/jobs.sh"
-jobs_check
+  # --- задачи по расписанию: пропуск запуска и провалы подряд (MON-03) ---------
+  # Просрочка — два и четыре интервала job_schedule; провалы подряд — порог fail_threshold. Логика — jobs.sh.
+  # shellcheck source=/dev/null  # рядом с check.sh
+  . "$(dirname "$0")/jobs.sh"
+  jobs_check
+fi
 
 # --- сертификат --------------------------------------------------------------
 left=""
@@ -133,6 +141,13 @@ if [ -r "$(dirname "$0")/envread.sh" ]; then
   # shellcheck source=/dev/null  # рядом с check.sh
   . "$(dirname "$0")/envread.sh"
   envread_check
+fi
+
+# --- хост агентов: очередь, задания, оборванные и недосланные запуски (MON-08) ---
+if [ -n "${AGENT_RUNS_DIRS:-}${AGENT_QUEUE_CRON_USERS:-}${AGENT_TASKS_CHECKOUTS:-}" ]; then
+  # shellcheck source=/dev/null  # рядом с check.sh
+  . "$(dirname "$0")/agenthost.sh"
+  agenthost_check
 fi
 
 # --- код мимо репозитория ----------------------------------------------------
@@ -204,6 +219,12 @@ fi
 mkdir -p "$STATE_DIR"
 touch "$STATE"
 changed=""
+shadowed() { # ключ -> 0, если он под шаблоном MONITOR_SHADOW
+  local pat
+  # shellcheck disable=SC2254  # шаблон и должен раскрываться
+  for pat in ${MONITOR_SHADOW:-}; do case "$1" in $pat) return 0 ;; esac; done
+  return 1
+}
 : >"$STATE_DIR/state.new"
 for k in "${!SEV[@]}"; do
   echo "$k=${SEV[$k]}" >>"$STATE_DIR/state.new"
@@ -214,6 +235,8 @@ for k in "${!SEV[@]}"; do
     # Тишина = норма (bds-content ADR 0001 п. 9, решение автора 2026-11-15): возврат в норму — информация
     # для системы, а не для человека. Пишется в журнал и host_checks, в Telegram не уходит.
     logger -t monitoring "${NAME}: ${k} снова в норме — ${VAL[$k]}"
+  elif [ "$cur" != ok ] && shadowed "$k"; then
+    logger -t monitoring "${NAME}: (тень) ${k}=${cur} — ${VAL[$k]}"
   elif [ "$cur" != ok ]; then
     icon=$([ "$cur" = crit ] && echo 🔴 || echo 🟡)
     line="${icon} ${k}: ${VAL[$k]}"
@@ -228,7 +251,7 @@ rm -f "$STATE_DIR/state.new"
 
 # --- история в Postgres ------------------------------------------------------
 # ingest_age_h заполняет проверка stack-radar; на хосте без неё — null.
-psql_db >/dev/null 2>&1 <<SQL
+[ -n "$NO_DB" ] || psql_db >/dev/null 2>&1 <<SQL
 create table if not exists host_checks (
   id bigserial primary key,
   checked_at timestamptz not null default now(),
@@ -245,6 +268,16 @@ end \$\$;
 insert into host_checks (worst, disk_pct, mem_avail_mb, ingest_age_h, cert_days_left, console_code, journal_errors)
 values ('$worst', $disk, $mem, ${ingest_age_h:-null}, ${left:-null}, '${code}', $errs);
 SQL
+
+# --- состояние в health.check_state (MON-08) ----------------------------------
+# На auto08 это делает надзор (overseer health); хост без надзора отдаёт SQL своей команде-приёмнику.
+if [ -n "${MONITORING_STATE_SINK:-}" ]; then
+  # shellcheck source=/dev/null  # рядом с check.sh
+  . "$(dirname "$0")/statesink.sh"
+  if ! sink_err=$(state_sink_push "${MONITORING_HOST:-$NAME}" "$STATE" 2>&1); then
+    logger -t monitoring "${NAME}: состояние не выгружено в health.check_state: ${sink_err:0:300}"
+  fi
+fi
 
 # --- отправка ----------------------------------------------------------------
 if [ "$SUMMARY_MODE" = 1 ]; then

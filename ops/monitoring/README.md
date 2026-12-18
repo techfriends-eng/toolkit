@@ -21,6 +21,8 @@
 | `envread.sh` | Env сервиса читается его пользователем (`env:<пользователь>`, crit): `/etc/<имя>.env` для каждого существующего пользователя `<имя>`. `MONITOR_ENV_FILES` — явный список `пользователь:файл`, `MONITOR_ENV_SKIP` — исключения. Тесты — `envread.test.sh`. |
 | `jobs.sh` | Задачи по расписанию, ключ `job:<имя>`: просрочка (нет успеха два интервала — warn, четыре — crit) и провалы подряд после последнего успеха (не меньше `job_schedule.fail_threshold` — warn, вдвое больше — crit). Порог по умолчанию 3, для задач с ритмом от 240 минут — 1. Колонку ставит `job_schedule.sql` (из `install.sh`). Тесты — `jobs.test.sh`. |
 | `summary.sh` | Утренняя сводка по категориям: проблемы целиком, остальное одной строкой на группу, задачи — «N/M в срок». Группы проверок проектов — `MONITOR_GROUPS`, короткое «ок» — `MONITOR_QUIET`. Тесты — `summary.test.sh`. |
+| `agenthost.sh` | Хост агентов (MON-08): оборванные запуски `agent-run`, `.pending` старше часа, строка `agent-queue` в crontab, свежесть checkout `agent-tasks`. Включается переменными `AGENT_*`. Тесты — `agenthost.test.sh`. |
+| `statesink.sh` | Выгрузка состояния в `health.check_state` с `host` для хоста без надзора (`MONITORING_STATE_SINK`). Тесты — `statesink.test.sh`. |
 | `checks.d/` | Подключаемые проверки проектов; лежат в репо своих проектов (`ops/checks.d/`), ставятся копированием. |
 | `runjob.sh` | Обёртка cron-задач: запись прогона в `job_runs`, тревога при ненулевом коде. |
 | `alert@.service` | Шаблон-алертер для `OnFailure`. |
@@ -57,6 +59,29 @@
     MONITOR_GROUPS="📥 Сбор=ingest,sources;🎯 Отбор=pick_*,tg_poll_*;📢 Публикация=tg_queue"
     MONITOR_QUIET="pick_stuck tg_poll_conflict"
     OPENROUTER_KEY_FILE=/etc/stack-radar.env   # строка OPENROUTER_API_KEY=… или файл с одним ключом
+
+## Хост агентов без Postgres (wsa100, gate02)
+
+    sudo ops/monitoring/install.sh --lite
+
+Ставятся тревоги и `check.sh` с тактом 7 минут; `runjob.sh` и `job_schedule` не ставятся. В `/etc/monitoring.env`:
+
+    TELEGRAM_BOT_TOKEN=...  ALERT_CHAT_ID=...  ALERT_THREAD_ID=...
+    MONITOR_NAME=wsa100
+    MONITORING_NO_DB=1                      # без проверки pg, сторожа задач и host_checks
+    MONITOR_UNITS="mcp-wsa-ro tailscaled cron"
+    AGENT_RUNS_DIRS="/home/ubuntu/.agent-runs"
+    AGENT_QUEUE_CRON_USERS="ubuntu"
+    AGENT_TASKS_CHECKOUTS="/home/ubuntu/work/bds-content-grok-agent-tasks"
+    MONITOR_SHADOW="agent:*"                # новые проверки неделю в тени: журнал и state, без Telegram
+    MONITORING_HOST=wsa100
+    MONITORING_STATE_SINK="sudo -u ubuntu ssh supan8n 'docker exec -i supabase-db psql -qX -v ON_ERROR_STOP=1 -U postgres -d postgres'"
+    HC_PING_URL=https://hc-ping.com/...     # свой чек хоста, период 7 минут
+
+Ключи `agent:orphaned`, `agent:pending`, `agent:queue_cron`, `agent:tasks_fresh` — `agenthost.sh`. Состояние уходит в
+`health.check_state` надзора со своим `host` (`statesink.sh`): `check.sh` собирает SQL и отдаёт его команде
+`MONITORING_STATE_SINK` на stdin, доступ к базе — дело хоста. Сбой выгрузки пишется в журнал и тревогой не считается.
+Приёмка: `sudo systemctl stop mcp-wsa-ro` — тревога `unit:mcp-wsa-ro` в «Логи» не позже чем через 620 с.
 
 ## Повторные тревоги
 
