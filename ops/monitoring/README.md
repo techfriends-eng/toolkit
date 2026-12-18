@@ -97,13 +97,15 @@
     TG_POLLERS="overseer=unit:bds-overseer-bot visualwiki=log:/home/ubuntu/wiki_visualizer/logs/approve.log,beat=/home/ubuntu/wiki_visualizer/logs/approve.log:130:250"
     FEEDS_DB=sat
 
-- `ports:<имя>`, `pgremote:<имя>`, `mcp:<имя>` — `netprobe.sh`. Файл секрета шлюза (600 root) — одна строка
+- `ports:<имя>`, `pgremote:<имя>`, `mcp:<имя>` — `netprobe.sh`. В режиме `closed` отказ и таймаут соединения — норма,
+  ошибка DNS или маршрута — warn. Файл секрета шлюза (600 root) — одна строка
   `bearer=<токен>` или `url=<адрес с секретом в пути>`; без файла проверяется только код ответа без секрета.
 - `ec2:<имя>` — `ec2idle.sh`. Инстанс не останавливается: проверка только сообщает. Команда занятости —
   `EC2_IDLE_BUSY_CMD_<ИМЯ>` (код 0 — идёт прогон или открыт ssh).
 - `tg_poll_errors:<бот>`, `tg_poll_age:<бот>` — `tgpoll.sh`. Ручной `getUpdates` запрещён: второй поллер на том же
   токене даёт Conflict.
-- `feeds_down:<сайт>` — `feeds.sh`, по последнему такту сайта в `sat.runs` моложе `FEEDS_MAX_AGE_H` (72).
+- `feeds_down:<сайт>` — `feeds.sh`, по последнему такту сайта в `sat.runs` моложе `FEEDS_MAX_AGE_H` (72);
+  `feeds_down:_db` — читается ли сама таблица.
 
 ## Повторные тревоги
 

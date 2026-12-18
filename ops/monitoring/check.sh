@@ -158,28 +158,28 @@ if [ -n "${AGENT_RUNS_DIRS:-}${AGENT_QUEUE_CRON_USERS:-}${AGENT_TASKS_CHECKOUTS:
 fi
 
 # --- соседние хосты и шлюзы: порты, Postgres, MCP (MON-09, MON-13) -------------
-if [ -n "${PORT_PROBES:-}${PG_PROBES:-}${MCP_PROBES:-}" ]; then
+if [[ ${PORT_PROBES:-}${PG_PROBES:-}${MCP_PROBES:-} =~ [^[:space:]] ]]; then
   # shellcheck source=/dev/null  # рядом с check.sh
   . "$(dirname "$0")/netprobe.sh"
   netprobe_check
 fi
 
 # --- забытый включённым инстанс EC2 (MON-09) ---------------------------------
-if [ -n "${EC2_IDLE_WATCH:-}" ]; then
+if [[ ${EC2_IDLE_WATCH:-} =~ [^[:space:]] ]]; then
   # shellcheck source=/dev/null  # рядом с check.sh
   . "$(dirname "$0")/ec2idle.sh"
   ec2idle_check
 fi
 
 # --- Telegram-поллеры (MON-11) -----------------------------------------------
-if [ -n "${TG_POLLERS:-}" ]; then
+if [[ ${TG_POLLERS:-} =~ [^[:space:]] ]]; then
   # shellcheck source=/dev/null  # рядом с check.sh
   . "$(dirname "$0")/tgpoll.sh"
   tgpoll_check
 fi
 
 # --- доля упавших лент (MON-12) ----------------------------------------------
-if [ -n "${FEEDS_DB:-}" ]; then
+if [[ ${FEEDS_DB:-} =~ [^[:space:]] ]]; then
   # shellcheck source=/dev/null  # рядом с check.sh
   . "$(dirname "$0")/feeds.sh"
   feeds_check

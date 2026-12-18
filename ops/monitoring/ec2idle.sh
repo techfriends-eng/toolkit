@@ -13,7 +13,8 @@
 
 # «<состояние> <LaunchTime>» инстанса. Отдельной функцией — чтобы тест подменил её.
 ec2idle_describe() {
-  AWS_SHARED_CREDENTIALS_FILE=${EC2_IDLE_AWS_CREDENTIALS_FILE:-${AWS_SHARED_CREDENTIALS_FILE:-}} \
+  # Переменная передаётся, только когда файл задан: пустое значение сломало бы обычный поиск ~/.aws/credentials.
+  env ${EC2_IDLE_AWS_CREDENTIALS_FILE:+"AWS_SHARED_CREDENTIALS_FILE=$EC2_IDLE_AWS_CREDENTIALS_FILE"} \
     timeout 20 aws ec2 describe-instances --region "$2" --instance-ids "$1" \
     --query 'Reservations[0].Instances[0].[State.Name,LaunchTime]' --output text 2>/dev/null
 }
@@ -23,12 +24,22 @@ ec2idle_busy() { timeout 30 bash -c "$1" >/dev/null 2>&1; }
 
 ec2idle_check() {
   local entry name id region out state launched up max var cmd
+  local -a entries
   max=${EC2_IDLE_MAX_MIN:-120}
-  for entry in ${EC2_IDLE_WATCH:-}; do
-    name=${entry%%=*}
-    id=${entry#*=}
-    region=${id##*@}
-    id=${id%@*}
+  [[ $max =~ ^[0-9]+$ ]] || max=120
+  read -ra entries <<<"${EC2_IDLE_WATCH:-}"
+  for entry in "${entries[@]}"; do
+    if ! [[ $entry =~ ^([A-Za-z0-9_.-]+)=([A-Za-z0-9-]+)@([a-z0-9-]+)$ ]]; then
+      name=${entry%%=*}
+      [[ $entry == *=* && $name =~ ^[A-Za-z0-9_.-]+$ ]] || name="?"
+      note "ec2:$name" warn "запись EC2_IDLE_WATCH не разобрана" "проверить EC2_IDLE_WATCH в /etc/monitoring.env"
+      continue
+    fi
+    name=${BASH_REMATCH[1]}
+    id=${BASH_REMATCH[2]}
+    region=${BASH_REMATCH[3]}
+    state=""
+    launched=""
     out=$(ec2idle_describe "$id" "$region") || out=""
     read -r state launched <<<"$out"
     if [ -z "${state:-}" ] || [ "$state" = None ]; then
@@ -39,7 +50,9 @@ ec2idle_check() {
       note "ec2:$name" ok "$state"
       continue
     fi
-    up=$(date -d "$launched" +%s 2>/dev/null) || up=""
+    # Пустая дата у date -d — это полночь текущих суток с кодом 0, поэтому пустота проверяется отдельно.
+    up=""
+    [ -z "${launched:-}" ] || up=$(date -d "$launched" +%s 2>/dev/null) || up=""
     if [ -z "$up" ]; then
       note "ec2:$name" warn "включён, время запуска не разобрано" "aws ec2 describe-instances --region $region --instance-ids $id"
       continue
