@@ -24,8 +24,10 @@
 #   MONITORING_HOST, MONITORING_STATE_SINK — выгрузка состояния в health.check_state, см. statesink.sh
 #   AGENT_RUNS_DIRS, AGENT_QUEUE_CRON_USERS, AGENT_TASKS_CHECKOUTS — проверки хоста агентов, см. agenthost.sh
 set -uo pipefail
+# MONITORING_ENV_FILE="" (пусто) отключает чтение env хоста — для тестов; без двоеточия, чтобы пустое значение работало.
+ENV_FILE=${MONITORING_ENV_FILE-/etc/monitoring.env}
 # shellcheck source=/dev/null  # env хоста, в репо его нет
-[ -f /etc/monitoring.env ] && . /etc/monitoring.env
+[ -n "$ENV_FILE" ] && [ -f "$ENV_FILE" ] && . "$ENV_FILE"
 
 DB="${MONITORING_DB:-stackradar}"
 NAME="${MONITOR_NAME:-$(hostname)}"

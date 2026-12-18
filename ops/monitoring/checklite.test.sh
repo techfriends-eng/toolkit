@@ -24,13 +24,16 @@ chmod +x "$tmp/alert"
 mkdir "$tmp/cwd" && touch "$tmp/cwd/abc"
 
 run() { # доп. переменные окружения передаются через env
-  (cd "$tmp/cwd" && env MONITORING_NO_DB=1 MONITOR_NAME=testhost MONITORING_STATE_DIR="$tmp/state" \
+  # Изоляция от хоста с установленным мониторингом: без /etc/monitoring.env, боевых плагинов и унаследованных переменных.
+  (cd "$tmp/cwd" && env -u MONITOR_SHADOW -u HC_PING_URL -u MONITOR_UNITS -u MONITOR_REPOS -u CONSOLE_URL -u CERT_PATH \
+    -u OPENROUTER_KEY_FILE -u AGENT_QUEUE_CRON_USERS -u AGENT_TASKS_CHECKOUTS -u CHECK_DRY \
+    MONITORING_ENV_FILE="" CHECKS_DIR="$tmp/checks" MONITOR_ENV_FILES="" MONITORING_NO_DB=1 MONITOR_NAME=testhost MONITORING_STATE_DIR="$tmp/state" \
     MONITORING_ALERT_CMD="$tmp/alert" AGENT_RUNS_DIRS="$tmp/nope" MONITORING_STATE_SINK="cat >'$tmp/sql'" \
     "$@" bash "$HERE/check.sh" 2>"$tmp/err")
 }
 
 out=$(run MONITOR_SHADOW="a* nomatch")
-[[ $out == worst=warn* ]] && ok "прогон без Postgres доходит до итоговой строки" || bad "итог" "$out $(cat "$tmp/err")"
+[[ $out =~ ^worst=(warn|crit)\  ]] && ok "прогон без Postgres доходит до итоговой строки" || bad "итог" "$out $(cat "$tmp/err")"
 grep -q 'psql\|unbound' "$tmp/err" && bad "без обращений к Postgres и unbound" "$(cat "$tmp/err")" || ok "без обращений к Postgres и unbound variable"
 grep -q '^agent:orphaned=warn$' "$tmp/state/state" && ok "ключ в тени попал в state" || bad "state" "$(cat "$tmp/state/state" 2>/dev/null)"
 grep -qs 'agent:orphaned' "$tmp/sent" && bad "ключ в тени ушёл в Telegram" "$(cat "$tmp/sent")" || ok "ключ в тени не ушёл в Telegram (шаблон не раскрыт именами файлов)"

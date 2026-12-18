@@ -49,16 +49,16 @@ runs="$tmp/a/runs"
 mkdir -p "$runs/r-live" "$runs/r-dead" "$runs/r-new" "$runs/r-old" "$runs/r-done"
 echo 111 >"$runs/r-live/.running"
 echo 222 >"$runs/r-dead/.running"
-touch -d '10 minutes ago' "$runs/r-dead/.running"
+touch -d "@$((AGENTHOST_NOW - 600))" "$runs/r-dead/.running"
 mkdir -p "$runs/r-starting" "$runs/r-justdied" "$runs/r-empty-old" "$runs/r-zero"
 : >"$runs/r-starting/.running"                 # PID ещё не записан
 echo 333 >"$runs/r-justdied/.running"          # процесс вышел, cleanup ещё не прошёл
 : >"$runs/r-empty-old/.running"
-touch -d '10 minutes ago' "$runs/r-empty-old/.running"
+touch -d "@$((AGENTHOST_NOW - 600))" "$runs/r-empty-old/.running"
 printf ' 0 \n' >"$runs/r-zero/.running"         # kill -0 0 «жив» всегда
-touch -d '10 minutes ago' "$runs/r-zero/.running"
+touch -d "@$((AGENTHOST_NOW - 600))" "$runs/r-zero/.running"
 touch "$runs/r-new/.pending"
-touch -d '2 hours ago' "$runs/r-old/.pending"
+touch -d "@$((AGENTHOST_NOW - 7200))" "$runs/r-old/.pending"
 reset
 AGENT_RUNS_DIRS="$tmp/a $tmp/nope" agenthost_check
 [ "${SEV[agent:orphaned]}" = warn ] && [[ ${VAL[agent:orphaned]} == *"нет каталога runs в: $tmp/nope; оборванных: 3 — r-dead r-empty-old r-zero" ]] && ok "оборванные: мёртвый, пустой и нулевой PID; свежие не считаются; пропавший каталог виден" || bad "оборванный запуск" "${VAL[agent:orphaned]:-}"
@@ -88,7 +88,7 @@ AGENT_QUEUE_CRON_USERS="ubuntu" agenthost_check
 # Свежесть agent-tasks: обычный клон, worktree, устаревший и без fetch.
 mkdir -p "$tmp/fresh/.git" "$tmp/stale/.git" "$tmp/never/.git" "$tmp/main/.git/worktrees/wt" "$tmp/wt"
 touch "$tmp/fresh/.git/FETCH_HEAD" "$tmp/main/.git/worktrees/wt/FETCH_HEAD"
-touch -d '5 hours ago' "$tmp/stale/.git/FETCH_HEAD"
+touch -d "@$((AGENTHOST_NOW - 18000))" "$tmp/stale/.git/FETCH_HEAD"
 echo "gitdir: $tmp/main/.git/worktrees/wt" >"$tmp/wt/.git"
 reset
 AGENT_TASKS_CHECKOUTS="$tmp/fresh $tmp/wt" agenthost_check
