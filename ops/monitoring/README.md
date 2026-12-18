@@ -84,6 +84,27 @@
 `MONITOR_SHADOW` глушит только Telegram: crit в тени по-прежнему даёт `worst=crit` и `/fail` в healthchecks.io.
 Приёмка: `sudo systemctl stop mcp-wsa-ro` — тревога `unit:mcp-wsa-ro` в «Логи» не позже чем через 620 с.
 
+## Пробы соседей, шлюзов и сборщиков (волна 2)
+
+Все выключены, пока переменная пуста. Новые ключи неделю держат в тени: `MONITOR_SHADOW="ports:* pgremote:* mcp:* ec2:* tg_poll_errors:* tg_poll_age:* feeds_down:*"`.
+
+    PORT_PROBES="supan8n=100.78.10.70:open:5432,6543,8000,5678,11434 supan8n-pub=<внешний адрес>:closed:5432,6543,8000,5678,11434"
+    PG_PROBES="supan8n=100.78.10.70:5432"
+    MCP_PROBES="wsa100 pg"
+    MCP_PROBE_WSA100_URL=https://<хост>/  MCP_PROBE_WSA100_EXPECT=404  MCP_PROBE_WSA100_AUTH_FILE=/etc/monitoring/mcp-wsa100.auth
+    EC2_IDLE_WATCH="progon=<instance-id>@eu-north-1"
+    EC2_IDLE_AWS_CREDENTIALS_FILE=/etc/monitoring/aws-ec2-readonly   # ключ IAM только с ec2:DescribeInstances, 600 root
+    TG_POLLERS="overseer=unit:bds-overseer-bot visualwiki=log:/home/ubuntu/wiki_visualizer/logs/approve.log,beat=/home/ubuntu/wiki_visualizer/logs/approve.log:130:250"
+    FEEDS_DB=sat
+
+- `ports:<имя>`, `pgremote:<имя>`, `mcp:<имя>` — `netprobe.sh`. Файл секрета шлюза (600 root) — одна строка
+  `bearer=<токен>` или `url=<адрес с секретом в пути>`; без файла проверяется только код ответа без секрета.
+- `ec2:<имя>` — `ec2idle.sh`. Инстанс не останавливается: проверка только сообщает. Команда занятости —
+  `EC2_IDLE_BUSY_CMD_<ИМЯ>` (код 0 — идёт прогон или открыт ssh).
+- `tg_poll_errors:<бот>`, `tg_poll_age:<бот>` — `tgpoll.sh`. Ручной `getUpdates` запрещён: второй поллер на том же
+  токене даёт Conflict.
+- `feeds_down:<сайт>` — `feeds.sh`, по последнему такту сайта в `sat.runs` моложе `FEEDS_MAX_AGE_H` (72).
+
 ## Повторные тревоги
 
 Повторную тревогу об одной и той же падающей задаче `runjob.sh` шлёт не чаще, чем раз в

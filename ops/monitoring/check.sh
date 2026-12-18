@@ -23,6 +23,9 @@
 #                        crit в тени по-прежнему даёт worst=crit и /fail в healthchecks.io
 #   MONITORING_HOST, MONITORING_STATE_SINK — выгрузка состояния в health.check_state, см. statesink.sh
 #   AGENT_RUNS_DIRS, AGENT_QUEUE_CRON_USERS, AGENT_TASKS_CHECKOUTS — проверки хоста агентов, см. agenthost.sh
+#   PORT_PROBES, PG_PROBES, MCP_PROBES — пробы соседних хостов и MCP-шлюзов, см. netprobe.sh
+#   EC2_IDLE_WATCH — забытый включённым инстанс EC2, см. ec2idle.sh
+#   TG_POLLERS — Telegram-поллеры, см. tgpoll.sh;  FEEDS_DB — доля упавших лент, см. feeds.sh
 set -uo pipefail
 # MONITORING_ENV_FILE="" (пусто) отключает чтение env хоста — для тестов; без двоеточия, чтобы пустое значение работало.
 ENV_FILE=${MONITORING_ENV_FILE-/etc/monitoring.env}
@@ -152,6 +155,34 @@ if [ -n "${AGENT_RUNS_DIRS:-}${AGENT_QUEUE_CRON_USERS:-}${AGENT_TASKS_CHECKOUTS:
   # shellcheck source=/dev/null  # рядом с check.sh
   . "$(dirname "$0")/agenthost.sh"
   agenthost_check
+fi
+
+# --- соседние хосты и шлюзы: порты, Postgres, MCP (MON-09, MON-13) -------------
+if [ -n "${PORT_PROBES:-}${PG_PROBES:-}${MCP_PROBES:-}" ]; then
+  # shellcheck source=/dev/null  # рядом с check.sh
+  . "$(dirname "$0")/netprobe.sh"
+  netprobe_check
+fi
+
+# --- забытый включённым инстанс EC2 (MON-09) ---------------------------------
+if [ -n "${EC2_IDLE_WATCH:-}" ]; then
+  # shellcheck source=/dev/null  # рядом с check.sh
+  . "$(dirname "$0")/ec2idle.sh"
+  ec2idle_check
+fi
+
+# --- Telegram-поллеры (MON-11) -----------------------------------------------
+if [ -n "${TG_POLLERS:-}" ]; then
+  # shellcheck source=/dev/null  # рядом с check.sh
+  . "$(dirname "$0")/tgpoll.sh"
+  tgpoll_check
+fi
+
+# --- доля упавших лент (MON-12) ----------------------------------------------
+if [ -n "${FEEDS_DB:-}" ]; then
+  # shellcheck source=/dev/null  # рядом с check.sh
+  . "$(dirname "$0")/feeds.sh"
+  feeds_check
 fi
 
 # --- код мимо репозитория ----------------------------------------------------
