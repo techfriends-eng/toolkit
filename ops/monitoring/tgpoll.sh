@@ -1,0 +1,93 @@
+# shellcheck shell=bash
+# Единый сторож Telegram-поллеров (план мониторинга 12.12, MON-11, замечание F-12).
+# Подключается из check.sh; нужны note и grade. Сам getUpdates проверка не зовёт (ручной опрос запрещён:
+# второй поллер на том же токене даёт Conflict) — смотрит только следы работы бота.
+#
+# /etc/monitoring.env (пусто — проверка выключена):
+#   TG_POLLERS   записи через пробел: <бот>=<источник>[,beat=<файл>[:<warn мин>:<crit мин>]]
+#                источник — unit:<юнит systemd> (ошибки из журнала за час) или log:<файл> (ошибки в хвосте лога,
+#                если лог менялся за последний час). beat — файл, который бот трогает при удачном опросе.
+#                Пример: "overseer=unit:bds-overseer-bot,beat=/var/lib/bds-overseer/tg_poll_ok:15:60
+#                         visualwiki=log:/home/ubuntu/wiki_visualizer/logs/approve.log,beat=/home/ubuntu/wiki_visualizer/logs/approve.log:130:250"
+#   TG_POLL_ERR_WARN   сколько ошибок опроса за час — warn (5)
+#   TG_POLL_ERR_RE     расширенное выражение ошибки опроса (без учёта регистра)
+#
+# Ограничения: шаблон ошибок общий (fetch failed, Bad Gateway…) — у юнита, который кроме Telegram ходит в другие API,
+# его стоит сузить через TG_POLL_ERR_RE. У log: нет меток времени: берётся хвост в 200 строк, и при редкой записи
+# старая ошибка считается, пока лог менялся за последний час.
+#
+# Ключи: tg_poll_errors:<бот> (Conflict — crit: токен опрашивает второй поллер), tg_poll_age:<бот> (только с beat).
+
+TGPOLL_ERR_RE_DEFAULT='fetch failed|ETELEGRAM|ECONNRESET|ETIMEDOUT|EAI_AGAIN|Too Many Requests|Bad Gateway|aborted due to timeout|getUpdates.*(error|ошибк)'
+# Conflict — только ошибка опроса Telegram, а не любое «conflict» (ON CONFLICT в SQL, git, 409 чужого API).
+TGPOLL_CONFLICT_RE='terminated by other getUpdates|Conflict.*getUpdates|getUpdates.*Conflict'
+
+# Строки источника за последний час. Отдельной функцией — чтобы тест подменил её.
+tgpoll_lines() { # вид значение
+  case "$1" in
+    unit) journalctl -u "$2" --since '-1 hour' --no-pager -o cat 2>/dev/null ;;
+    log)
+      # У лога нет общих меток времени: берётся хвост, и только если файл менялся за последний час.
+      [ -n "$(find "$2" -maxdepth 0 -type f -mmin -60 2>/dev/null)" ] && tail -n 200 "$2" 2>/dev/null
+      ;;
+  esac
+  return 0
+}
+
+# Возраст файла в минутах; файла нет — пусто.
+tgpoll_age_min() {
+  local m
+  m=$(stat -c %Y "$1" 2>/dev/null) || return 0
+  echo $(((${TGPOLL_NOW:-$(date +%s)} - m) / 60))
+}
+
+tgpoll_check() {
+  local entry bot kind target beat bw bc lines errs conflicts age re warn_n hint
+  local -a entries
+  re=${TG_POLL_ERR_RE:-$TGPOLL_ERR_RE_DEFAULT}
+  warn_n=${TG_POLL_ERR_WARN:-5}
+  [[ $warn_n =~ ^[0-9]+$ ]] || warn_n=5
+  IFS=$' \t\n' read -r -d '' -a entries <<<"${TG_POLLERS:-}" || true
+  for entry in "${entries[@]}"; do
+    if ! [[ $entry =~ ^([A-Za-z0-9_.-]+)=(unit|log):([^,]+)(,beat=(.+))?$ ]]; then
+      bot=${entry%%=*}
+      [[ $entry == *=* && $bot =~ ^[A-Za-z0-9_.-]+$ ]] || bot="?"
+      note "tg_poll_errors:$bot" warn "запись TG_POLLERS не разобрана" "проверить TG_POLLERS в /etc/monitoring.env"
+      continue
+    fi
+    bot=${BASH_REMATCH[1]}
+    kind=${BASH_REMATCH[2]}
+    target=${BASH_REMATCH[3]}
+    beat=${BASH_REMATCH[5]:-}
+    if [ "$kind" = unit ]; then
+      hint="sudo journalctl -u $target --since '-1 hour' --no-pager"
+    else
+      hint="tail -n 50 $target"
+    fi
+    lines=$(tgpoll_lines "$kind" "$target")
+    # grep -c печатает 0 и выходит с кодом 1, когда совпадений нет: «|| true», а не «|| echo 0».
+    conflicts=$(printf '%s\n' "$lines" | grep -aciE "$TGPOLL_CONFLICT_RE" || true)
+    errs=$(printf '%s\n' "$lines" | grep -aciE "$re" || true)
+    if [ "${conflicts:-0}" -gt 0 ]; then
+      note "tg_poll_errors:$bot" crit "$conflicts Conflict за час — токен опрашивает второй поллер" "$hint"
+    elif [ "${errs:-0}" -ge "$warn_n" ]; then
+      note "tg_poll_errors:$bot" warn "$errs ошибок опроса за час (порог $warn_n) — сеть/DNS хоста или Telegram" "$hint"
+    else
+      note "tg_poll_errors:$bot" ok "${errs:-0} ошибок опроса за час"
+    fi
+    [ -n "$beat" ] || continue
+    bw=15
+    bc=60
+    if [[ $beat =~ ^(.+):([0-9]+):([0-9]+)$ ]]; then
+      beat=${BASH_REMATCH[1]}
+      bw=${BASH_REMATCH[2]}
+      bc=${BASH_REMATCH[3]}
+    fi
+    age=$(tgpoll_age_min "$beat")
+    if [ -z "$age" ]; then
+      note "tg_poll_age:$bot" warn "отметки опроса ещё не было" "ls -l $beat"
+    else
+      note "tg_poll_age:$bot" "$(grade "$age" "$bw" "$bc")" "удачный опрос $age мин назад" "$hint"
+    fi
+  done
+}
