@@ -26,7 +26,7 @@ mkdir "$tmp/cwd" && touch "$tmp/cwd/abc"
 run() { # доп. переменные окружения передаются через env
   # Изоляция от хоста с установленным мониторингом: без /etc/monitoring.env, боевых плагинов и унаследованных переменных.
   (cd "$tmp/cwd" && env -u MONITOR_SHADOW -u HC_PING_URL -u MONITOR_UNITS -u MONITOR_REPOS -u CONSOLE_URL -u CERT_PATH \
-    -u OPENROUTER_KEY_FILE -u AGENT_QUEUE_CRON_USERS -u AGENT_TASKS_CHECKOUTS -u CHECK_DRY \
+    -u OPENROUTER_KEY_FILE -u MONITORING_HOST -u MONITOR_ENV_SKIP -u AGENT_QUEUE_CRON_USERS -u AGENT_TASKS_CHECKOUTS -u CHECK_DRY \
     MONITORING_ENV_FILE="" CHECKS_DIR="$tmp/checks" MONITOR_ENV_FILES="" MONITORING_NO_DB=1 MONITOR_NAME=testhost MONITORING_STATE_DIR="$tmp/state" \
     MONITORING_ALERT_CMD="$tmp/alert" AGENT_RUNS_DIRS="$tmp/nope" MONITORING_STATE_SINK="cat >'$tmp/sql'" \
     "$@" bash "$HERE/check.sh" 2>"$tmp/err")
