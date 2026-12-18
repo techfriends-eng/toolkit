@@ -60,7 +60,18 @@ grade_low() { # значение порог_warn порог_crit -> ok|warn|crit
   else echo ok; fi
 }
 
-psql_db() { sudo -u postgres psql -qtAX -d "$DB" "$@"; }
+# Куда писать историю и от чьего имени. На auto08 база локальная, пишет её владелец. Удалённый
+# хост (wsa100, gate02) своего Postgres не имеет и своего бота не получает по замыслу: он ходит
+# по Tailscale ролью только на вставку (MON_DB_URL в /etc/monitoring.env), а тревогу за него шлёт
+# auto08 проверкой remote:<хост>. Схему заводит только владелец: у вставляющей роли прав на DDL нет.
+MON_HOST="${MON_HOST:-${MONITOR_NAME:-$(hostname -s)}}"
+if [ -n "${MON_DB_URL:-}" ]; then
+  psql_db() { psql -qtAX "$MON_DB_URL" "$@"; }
+  DB_OWNER=0
+else
+  psql_db() { sudo -u postgres psql -qtAX -d "$DB" "$@"; }
+  DB_OWNER=1
+fi
 
 # --- юниты, которые обязаны быть активны -------------------------------------
 for u in ${MONITOR_UNITS:-}; do
@@ -207,6 +218,25 @@ errs=$(journalctl -p err --since '-1 hour' --no-pager 2>/dev/null |
 errs=${errs:-0}
 note journal "$(grade "$errs" 10 60)" "${errs} ошибок в журнале за час" "sudo journalctl -p err --since '-1 hour' --no-pager"
 
+# --- чужие хосты: пишут ли они свои проверки ---------------------------------
+# Хост, переставший писать, иначе выглядел бы как «всё хорошо»: своих тревог у него нет по замыслу,
+# и его тишина ничем не отличается от спокойной работы. Поэтому смотрим возраст последней строки:
+# по умолчанию два интервала на предупреждение, четыре на тревогу.
+if [ "$DB_OWNER" = 1 ] && [ -n "${MONITOR_REMOTE_HOSTS:-}" ]; then
+  for rh in ${MONITOR_REMOTE_HOSTS}; do
+    rh_age=$(psql_db -c "select coalesce(round(extract(epoch from now() - max(checked_at))/60)::int, 99999)
+                           from host_checks where host = '${rh//\'/}'" 2>/dev/null)
+    rh_age=${rh_age:-99999}
+    if [ "$rh_age" -ge 99999 ] 2>/dev/null; then
+      note "remote:$rh" warn "проверок от хоста ещё не было" "ssh $rh 'sudo /opt/monitoring/check.sh'"
+    else
+      note "remote:$rh" "$(grade "$rh_age" "${REMOTE_WARN_MIN:-45}" "${REMOTE_CRIT_MIN:-90}")" \
+        "последняя проверка ${rh_age} мин назад" \
+        "ssh $rh 'systemctl status host-check.timer --no-pager; sudo /opt/monitoring/check.sh'"
+    fi
+  done
+fi
+
 if [ -n "${CHECK_DRY:-}" ]; then
   [ "$SUMMARY_MODE" = 1 ] && { render_summary; exit 0; }
   for k in $(printf '%s\n' "${!SEV[@]}" | sort); do echo "$k=${SEV[$k]}|${VAL[$k]}"; done
@@ -241,6 +271,7 @@ rm -f "$STATE_DIR/state.new"
 
 # --- история в Postgres ------------------------------------------------------
 # ingest_age_h заполняет проверка stack-radar; на хосте без неё — null.
+if [ "$DB_OWNER" = 1 ]; then
 psql_db >/dev/null 2>&1 <<SQL
 create table if not exists host_checks (
   id bigserial primary key,
@@ -249,14 +280,20 @@ create table if not exists host_checks (
   disk_pct int, mem_avail_mb int, ingest_age_h int, cert_days_left int,
   console_code text, journal_errors int
 );
+-- Чей это прогон. Значение по умолчанию оставляет старые строки за auto08.
+alter table host_checks add column if not exists host text not null default 'auto08';
+create index if not exists host_checks_host_idx on host_checks (host, checked_at desc);
 -- Читать историю должен владелец базы: недельный отчёт stack-radar ходит ролью stackradar,
 -- а таблицу создаёт postgres. Выдача повторяется на каждом запуске и ничего не стоит.
 do \$\$ begin
   execute format('grant select on host_checks to %I',
     (select pg_get_userbyid(datdba) from pg_database where datname = current_database()));
 end \$\$;
-insert into host_checks (worst, disk_pct, mem_avail_mb, ingest_age_h, cert_days_left, console_code, journal_errors)
-values ('$worst', $disk, $mem, ${ingest_age_h:-null}, ${left:-null}, '${code}', $errs);
+SQL
+fi
+psql_db >/dev/null 2>&1 <<SQL
+insert into host_checks (host, worst, disk_pct, mem_avail_mb, ingest_age_h, cert_days_left, console_code, journal_errors)
+values ('${MON_HOST//\'/}', '$worst', $disk, $mem, ${ingest_age_h:-null}, ${left:-null}, '${code}', $errs);
 SQL
 
 # --- отправка ----------------------------------------------------------------
