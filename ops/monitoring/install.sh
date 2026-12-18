@@ -3,6 +3,8 @@
 #   sudo ops/monitoring/install.sh               всё: тревоги, проверки каждые 15 минут, runjob
 #   sudo ops/monitoring/install.sh --alert-only  только тревога об отказе юнита (OnFailure=alert@%n.service):
 #                                                для хоста без Postgres на самом хосте (supan8n — Postgres в Docker)
+#   sudo ops/monitoring/install.sh --lite        хост агентов без Postgres (wsa100, gate02; MON-08): тревоги и проверки
+#                                                каждые 7 минут, без runjob и job_schedule; в env — MONITORING_NO_DB=1
 # Проверки проектов ставятся из их репо: sudo install -m 640 -g monitoring ops/checks.d/<проект>.sh /opt/monitoring/checks.d/
 # /etc/monitoring.env (640 root:monitoring) заполняется руками по README.md.
 set -euo pipefail
@@ -25,7 +27,34 @@ if [ "${1:-}" = "--alert-only" ]; then
   exit 0
 fi
 install -d -m 750 -g monitoring /opt/monitoring/checks.d
-install -m 750 -g monitoring "$HERE/check.sh" "$HERE/summary.sh" "$HERE/openrouter.sh" "$HERE/envread.sh" "$HERE/jobs.sh" "$HERE/alert.sh" /opt/monitoring/
+install -m 750 -g monitoring "$HERE/check.sh" "$HERE/summary.sh" "$HERE/openrouter.sh" "$HERE/envread.sh" "$HERE/jobs.sh" \
+  "$HERE/agenthost.sh" "$HERE/statesink.sh" "$HERE/alert.sh" /opt/monitoring/
+if [ "${1:-}" = "--lite" ]; then
+  # Без Postgres: нет учёта задач (runjob, job_schedule). Такт 7 минут: остановленный юнит виден быстрее 620 с
+  # (приёмка MON-08), и такт не совпадает с 15-минутными тактами auto08.
+  [ -r /etc/monitoring.env ] && ! grep -q '^MONITORING_NO_DB=1' /etc/monitoring.env &&
+    echo "ВНИМАНИЕ: в /etc/monitoring.env нет MONITORING_NO_DB=1 — check.sh будет искать Postgres" >&2
+  install -m 644 "$HERE/README.md" "$HERE/req_mon.md" /opt/monitoring/
+  install -m 644 "$HERE"/alert@.service "$HERE"/host-check.service "$HERE"/host-check.timer /etc/systemd/system/
+  install -d -m 755 /etc/systemd/system/host-check.timer.d
+  # Пустое значение сбрасывает ВЕСЬ список таймеров юнита (man systemd.timer), поэтому сброс идёт первой строкой.
+  printf '[Timer]\nOnUnitActiveSec=\nOnBootSec=3min\nOnUnitActiveSec=7min\n' >/etc/systemd/system/host-check.timer.d/lite.conf
+  chmod 644 /etc/systemd/system/host-check.timer.d/lite.conf
+  systemctl daemon-reload
+  systemctl enable --now host-check.timer >/dev/null
+  systemctl restart host-check.timer
+  cp "$HERE/../../VERSION" /opt/monitoring/VERSION 2>/dev/null || true
+  echo "установлено (без Postgres, такт 7 минут) в /opt/monitoring, версия $(cat /opt/monitoring/VERSION 2>/dev/null || echo ?)"
+  [ -r /etc/monitoring.env ] || echo "ВНИМАНИЕ: нет /etc/monitoring.env — см. README.md" >&2
+  exit 0
+fi
+# Полный профиль после --lite: такт возвращается к 15 минутам.
+was_lite=0
+if [ -e /etc/systemd/system/host-check.timer.d/lite.conf ]; then
+  was_lite=1
+  rm -f /etc/systemd/system/host-check.timer.d/lite.conf
+  rmdir /etc/systemd/system/host-check.timer.d 2>/dev/null || true
+fi
 install -m 755 "$HERE/runjob.sh" /opt/monitoring/
 install -m 644 "$HERE/README.md" "$HERE/req_mon.md" "$HERE/job_schedule.sql" /opt/monitoring/
 # Колонка job_schedule.fail_threshold (MON-03). Нет Postgres или таблицы — пропуск: jobs.sh работает и без колонки.
@@ -50,6 +79,7 @@ if [ -e /etc/systemd/system/host-summary.timer ]; then
 fi
 systemctl daemon-reload
 systemctl enable --now host-check.timer >/dev/null
+[ "$was_lite" = 0 ] || systemctl restart host-check.timer
 # Версия комплекта — для сверки, что на хосте стоит то, что в репо.
 cp "$HERE/../../VERSION" /opt/monitoring/VERSION 2>/dev/null || true
 echo "установлено в /opt/monitoring, версия $(cat /opt/monitoring/VERSION 2>/dev/null || echo ?)"

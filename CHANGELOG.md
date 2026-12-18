@@ -4,6 +4,35 @@
 
 ## [Unreleased]
 
+## [0.20.0] — 2026-12-18
+
+### Добавлено
+- `ops/monitoring`: профиль хоста агентов без Postgres — `install.sh --lite` и `MONITORING_NO_DB=1` (план
+  мониторинга 12.12, MON-08, F-03). `check.sh` пропускает проверку `pg`, сторож задач и `host_checks`; такт 7 минут,
+  чтобы остановленный юнит был виден быстрее 620 с. Для wsa100 и gate02.
+- `agenthost.sh`: ключи `agent:orphaned` (запуск `agent-run` с `.running`, а процесса нет), `agent:pending`
+  (`.pending` старше часа — запись не дослана в журнал), `agent:queue_cron` (строка `agent-queue` в crontab),
+  `agent:tasks_fresh` (последний fetch checkout `agent-tasks`). Включаются переменными `AGENT_*`.
+- `statesink.sh`: состояние хоста без надзора уходит в `health.check_state` с `host` — `check.sh` собирает SQL и
+  отдаёт его команде `MONITORING_STATE_SINK`. Смены уровня пишутся в `health.check_events`, как у надзора.
+- `MONITOR_SHADOW`: шаблоны ключей «в тени» — смена состояния пишется в журнал и state, в Telegram не уходит.
+
+- По ревью Antigravity (18.12): в drop-in таймера сброс `OnUnitActiveSec=` стоит первой строкой (пустое значение
+  стирает весь список таймеров, `OnBootSec` пропадал); шаблоны `MONITOR_SHADOW` не раскрываются именами файлов
+  рабочего каталога; `.running` считается обрывом только с целым PID > 0 и возрастом от 2 минут
+  (`AGENT_ORPHAN_GRACE_MIN`); пропавший каталог из `AGENT_RUNS_DIRS` виден, `agent:pending` пишется всегда;
+  crontab читается без SIGPIPE под `pipefail`. Сквозной тест профиля без БД и тени — `checklite.test.sh`.
+
+### Отменено
+- Коммит 1dce00a «общая база на несколько хостов и сторож чужой тишины» (`MON_DB_URL`, `MONITOR_REMOTE_HOSTS`,
+  `remote_writer_setup.sh`) попал в main прямым пушем без PR и ревью и в 0.20.0 не входит. Ревью Antigravity (18.12,
+  запуск `20261218T102406-gate02-bd1b`): `alter table` с `AccessExclusiveLock` на каждом запуске `runjob.sh` на auto08,
+  `jobs.sh` без фильтра по `host`, общий пароль роли и правка `pg_hba.conf` без проверок, пароль в argv. Исходный
+  коммит сохранён в ветке `chore/monitoring-env-template` (d648209); возвращать — отдельным PR с исправлениями.
+
+### Изменено
+- Полный профиль (auto08) не меняется: новые ветки включаются только переменными в `/etc/monitoring.env`.
+
 ## [0.19.0] — 2026-12-17
 
 ### Добавлено
