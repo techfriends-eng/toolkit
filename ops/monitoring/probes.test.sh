@@ -43,8 +43,10 @@ trap 'rm -rf "$tmp"' EXIT
 free_port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])' 2>/dev/null || echo 1)
 netprobe_tcp 127.0.0.1 "$free_port"
 [ $? = 1 ] && ok "tcp: отказ соединения — закрыт" || bad "tcp: отказ соединения — закрыт" "код не 1"
-NETPROBE_TIMEOUT=8 netprobe_tcp no-such-host.invalid 80
+netprobe_tcp no-such-host.invalid 80
 [ $? = 2 ] && ok "tcp: нет DNS — не «закрыт»" || bad "tcp: нет DNS — не «закрыт»" "код не 2"
+NETPROBE_TIMEOUT=abc netprobe_tcp 127.0.0.1 "$free_port"
+[ $? = 1 ] && ok "tcp: нечисловой таймаут заменён на 4" || bad "tcp: нечисловой таймаут заменён на 4" "код не 1"
 netprobe_tcp "\$(touch $tmp/pwned)" 80
 [ ! -e "$tmp/pwned" ] && ok "tcp: адрес из конфига не исполняется" || bad "tcp: адрес из конфига не исполняется" "файл создан"
 
@@ -55,6 +57,9 @@ netprobe_tcp() {
 }
 reset
 PORT_PROBES="a=10.0.0.1:open:5432,8000 b=10.0.0.1:open:5432,6543 pub=1.2.3.4:closed:5432,5678 pub2=1.2.3.4:closed:5432 кривая=x:maybe:1"
+# Вторая строка значения: многострочная переменная читается целиком.
+PORT_PROBES="$PORT_PROBES
+  line2=10.0.0.1:open:8000 empty=[]:open:80"
 PORT_PROBES="$PORT_PROBES v6=[::1]:open:5432 v6b=::1:open:5432 net-c=nodns:closed:80 net-o=nodns:open:80 10.0.0.1:open:80 noaddr=open:80"
 ( cd "$tmp" && touch 1 : ) 2>/dev/null # файлы, в имена которых раскрылся бы [::1] при globbing
 cd "$tmp" || exit 1
@@ -65,7 +70,10 @@ is "порты: IPv6 без скобок" ports:v6b ok
 is "порты: нет DNS в режиме closed — не ok" ports:net-c warn
 is "порты: нет DNS в режиме open" ports:net-o warn
 is "порты: записи без имени и без адреса видны" "ports:?" warn
-[ -z "${SEV[ports:noaddr]:-}${SEV[ports:10.0.0.1]:-}" ] || [ "${SEV[ports:noaddr]:-}" = warn ] && ok "порты: кривая запись не даёт ok" || bad "порты: кривая запись не даёт ok" "${SEV[ports:noaddr]:-}"
+is "порты: запись без адреса видна" ports:noaddr warn
+[ -z "${SEV[ports:10.0.0.1]:-}" ] && ok "порты: запись без имени не стала ключом" || bad "порты: запись без имени не стала ключом" "${SEV[ports:10.0.0.1]}"
+is "порты: вторая строка значения прочитана" ports:line2 ok
+is "порты: пустые скобки" ports:empty warn
 is "порты: все открыты по эталону" ports:a ok
 is "порты: закрыт обязательный" ports:b warn
 [[ ${VAL[ports:b]} == *" 6543" && ${VAL[ports:b]} != *5432* ]] && ok "порты: назван только закрытый" || bad "порты: назван только закрытый" "${VAL[ports:b]}"
@@ -77,8 +85,10 @@ is "порты: кривая запись видна" "ports:?" warn
 # --- netprobe: Postgres --------------------------------------------------------
 netprobe_pg() { [ "$1:$2" = 10.0.0.1:5432 ]; }
 reset
-PG_PROBES="up=10.0.0.1:5432 down=10.0.0.2:5432 bad=10.0.0.1 v6=[10.0.0.1]:5432"
+PG_PROBES="up=10.0.0.1:5432 down=10.0.0.2:5432 bad=10.0.0.1 v6=[10.0.0.1]:5432
+empty=[]:5432"
 netprobe_pgs
+is "pg: пустые скобки — не локальный сокет" pgremote:empty warn
 is "pg: запись без порта — warn, а не crit" pgremote:bad warn
 is "pg: скобки сняты" pgremote:v6 ok
 is "pg: отвечает" pgremote:up ok
@@ -99,6 +109,8 @@ resp=$(netprobe_post_cfg 'https://gw/s3cr3t"x/mcp' '{"a":"b"}' 'tok\s3cr3t' | PA
 grep -q s3cr3t "$tmp/curl.argv" && bad "http: секрета нет в argv curl" "$(cat "$tmp/curl.argv")" || ok "http: секрета нет в argv curl"
 grep -qF 'url = "https://gw/s3cr3t\"x/mcp"' "$tmp/curl.stdin" && grep -qF 'Authorization: Bearer tok\\s3cr3t' "$tmp/curl.stdin" &&
   grep -qF 'data = "{\"a\":\"b\"}"' "$tmp/curl.stdin" && ok "http: адрес, токен и тело идут со stdin с экранированием" || bad "http: stdin" "$(cat "$tmp/curl.stdin")"
+resp=$(netprobe_post_cfg $'https://gw/\n-v' '{}' | PATH="$tmp/bin:$PATH" netprobe_http)
+[ "$(grep -c "" "$tmp/curl.stdin")" = 5 ] && grep -qF 'url = "https://gw/\n-v"' "$tmp/curl.stdin" && ok "http: перевод строки в адресе не даёт новой опции curl" || bad "http: перевод строки" "$(cat "$tmp/curl.stdin")"
 printf '#!/usr/bin/env bash\nexit 2\n' >"$tmp/bin/curl"
 resp=$(netprobe_post_cfg https://gw/ '{}' | PATH="$tmp/bin:$PATH" netprobe_http)
 [ "${resp%%$'\n'*}" = 000 ] && ok "http: curl без вывода — 000" || bad "http: curl без вывода — 000" "$resp"
@@ -108,6 +120,7 @@ netprobe_http() {
   local cfg
   cfg=$(cat)
   case "$cfg" in
+    *'\r'*) printf '000\n\n' ;;
     *"s3cr3t"*) printf '200\n{"result":{"serverInfo":{"name":"x"}}}\n' ;;
     *"Authorization: Bearer"* | *"/wrong/"*) printf '403\n\n' ;;
     *'"https://dead/'*) printf '000\n\n' ;;
@@ -120,8 +133,11 @@ echo 'bearer=s3cr3t' >"$tmp/bearer"
 echo 'bearer=bad' >"$tmp/badbearer"
 echo 'url=https://gw404/s3cr3t/mcp' >"$tmp/url"
 echo 'что-то' >"$tmp/junk"
+printf 'bearer=s3cr3t\r\n' >"$tmp/crlf"
 reset
-MCP_PROBES="dead plain tok badtok path junk wrong-code noconf"
+MCP_PROBES="dead plain tok badtok path junk wrong-code noconf
+  crlf"
+MCP_PROBE_CRLF_URL=https://gw401/mcp MCP_PROBE_CRLF_AUTH_FILE=$tmp/crlf
 MCP_PROBE_DEAD_URL=https://dead/mcp
 MCP_PROBE_PLAIN_URL=https://gw401/mcp
 MCP_PROBE_TOK_URL=https://gw401/mcp MCP_PROBE_TOK_AUTH_FILE=$tmp/bearer
@@ -138,6 +154,7 @@ is "mcp: секрет в пути, 404 без него" mcp:path ok
 is "mcp: файл секрета не в формате" mcp:junk warn
 is "mcp: код не тот (имя с дефисом)" mcp:wrong-code warn
 is "mcp: адрес не задан" mcp:noconf warn
+is "mcp: файл секрета с CRLF, имя со второй строки" mcp:crlf ok
 leak=0
 for k in "${!VAL[@]}"; do [[ "${VAL[$k]}${HINT[$k]}" == *s3cr3t* ]] && leak=1; done
 [ "$leak" = 0 ] && ok "mcp: секрет не попал в текст и подсказку" || bad "mcp: секрет не попал в текст и подсказку" "утечка"
@@ -157,7 +174,8 @@ ec2idle_describe() {
 }
 ec2idle_busy() { [ "$1" = busy ]; }
 reset
-EC2_IDLE_WATCH="st=i-stopped@r fresh=i-fresh@r old=i-old@r busy=i-busy@r idle=i-idle@r err=i-err@r none=i-none@r nodate=i-nodate@r my-host=i-old@eu-north-1 битая=i-old noat=i-old"
+EC2_IDLE_WATCH="st=i-stopped@r
+ fresh=i-fresh@r old=i-old@r busy=i-busy@r idle=i-idle@r err=i-err@r none=i-none@r nodate=i-nodate@r my-host=i-old@eu-north-1 битая=i-old noat=i-old"
 EC2_IDLE_BUSY_CMD_BUSY=busy
 EC2_IDLE_BUSY_CMD_IDLE=idle
 ec2idle_check
@@ -209,7 +227,8 @@ touch "$tmp/beat_fresh"
 touch -d '-40 minutes' "$tmp/beat_warn"
 touch -d '-3 hours' "$tmp/beat_old"
 reset
-TG_POLLERS="q=unit:quiet,beat=$tmp/beat_fresh n=unit:noisy,beat=$tmp/beat_warn f=log:few,beat=$tmp/beat_old:130:250 d=unit:dup e=unit:empty,beat=$tmp/none x=file:oops s=unit:sql u=unit:upper my-bot=unit:quiet,beat=$tmp/a:b/c:10:20 nokind=unit unit:noname"
+TG_POLLERS="q=unit:quiet,beat=$tmp/beat_fresh
+  n=unit:noisy,beat=$tmp/beat_warn f=log:few,beat=$tmp/beat_old:130:250 d=unit:dup e=unit:empty,beat=$tmp/none x=file:oops s=unit:sql u=unit:upper my-bot=unit:quiet,beat=$tmp/a:b/c:10:20 nokind=unit unit:noname"
 tgpoll_check
 is "tg: тихий журнал" tg_poll_errors:q ok
 is "tg: свежая отметка" tg_poll_age:q ok

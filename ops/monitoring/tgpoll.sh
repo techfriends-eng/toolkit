@@ -47,7 +47,7 @@ tgpoll_check() {
   re=${TG_POLL_ERR_RE:-$TGPOLL_ERR_RE_DEFAULT}
   warn_n=${TG_POLL_ERR_WARN:-5}
   [[ $warn_n =~ ^[0-9]+$ ]] || warn_n=5
-  read -ra entries <<<"${TG_POLLERS:-}"
+  IFS=$' \t\n' read -r -d '' -a entries <<<"${TG_POLLERS:-}" || true
   for entry in "${entries[@]}"; do
     if ! [[ $entry =~ ^([A-Za-z0-9_.-]+)=(unit|log):([^,]+)(,beat=(.+))?$ ]]; then
       bot=${entry%%=*}

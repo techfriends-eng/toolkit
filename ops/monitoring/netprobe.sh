@@ -23,32 +23,48 @@
 # Открыт ли TCP-порт: 0 — открыт, 1 — закрыт (отказ или таймаут), 2 — сеть не дала проверить (DNS, маршрут).
 # Отдельной функцией — чтобы тест подменил её.
 netprobe_tcp() {
-  local err rc
+  local err rc t
+  t=$(netprobe_timeout)
+  # Сначала имя: зависший резолвер оборвался бы таймаутом и выглядел бы как закрытый порт. IP-адрес getent отдаёт сразу.
+  timeout "$t" getent ahosts "$1" >/dev/null 2>&1 || return 2
   # Адрес и порт идут аргументами, а не в текст команды: запись из конфига не должна исполняться.
+  # LC_ALL=C — чтобы текст ошибки не зависел от локали хоста.
   # shellcheck disable=SC2016  # $1 и $2 раскрывает внутренний bash
-  err=$(timeout "${NETPROBE_TIMEOUT:-4}" bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$1" "$2" 2>&1)
+  err=$(LC_ALL=C timeout "$t" bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$1" "$2" 2>&1)
   rc=$?
   [ "$rc" = 0 ] && return 0
+  # «Закрыт» — только отказ и таймаут соединения (межсетевой экран молча отбрасывает пакеты); всё прочее — сеть.
+  [ "$rc" = 124 ] && return 1
   case "$err" in
-    *"Name or service not known"* | *"Temporary failure in name resolution"* | *"Network is unreachable"* | *"No route to host"* | *"Invalid argument"*) return 2 ;;
+    *"Connection refused"* | *"Connection timed out"*) return 1 ;;
   esac
-  return 1
+  return 2
+}
+
+# Таймаут соединения в секундах: целое больше нуля, иначе 4.
+netprobe_timeout() {
+  local t=${NETPROBE_TIMEOUT:-4}
+  [[ $t =~ ^[1-9][0-9]*$ ]] || t=4
+  echo "$t"
 }
 
 # pg_isready. Отдельной функцией — чтобы тест подменил её.
-netprobe_pg() { pg_isready -q -h "$1" -p "$2" -t "${NETPROBE_TIMEOUT:-4}" 2>/dev/null; }
+netprobe_pg() { pg_isready -q -h "$1" -p "$2" -t "$(netprobe_timeout)" 2>/dev/null; }
 
-# Значение для файла настроек curl: в кавычках, с экранированием \ и ".
+# Значение для файла настроек curl: в кавычках, с экранированием \, " и переводов строки —
+# иначе перевод строки в значении начал бы новую строку настроек, то есть чужую опцию curl.
 netprobe_q() {
   local v=${1//\\/\\\\}
-  printf '"%s"' "${v//\"/\\\"}"
+  v=${v//\"/\\\"}
+  v=${v//$'\n'/\\n}
+  printf '"%s"' "${v//$'\r'/\\r}"
 }
 
 # HTTP-запрос по настройкам curl со stdin (-K -): адрес и заголовки с секретом не видны в ps.
 # Печатает код первой строкой и тело следом; 000 — нет ответа. Отдельной функцией — чтобы тест подменил её.
 netprobe_http() {
   local out code
-  out=$(curl -s -m "$((${NETPROBE_TIMEOUT:-4} * 3))" -w '\n%{http_code}' -K - 2>/dev/null) || true
+  out=$(curl -s -m "$(($(netprobe_timeout) * 3))" -w '\n%{http_code}' -K - 2>/dev/null) || true
   code=${out##*$'\n'}
   [[ $code =~ ^[0-9]{3}$ ]] || code=000
   printf '%s\n%s\n' "$code" "${out%$'\n'*}"
@@ -73,9 +89,9 @@ netprobe_ports() {
   local entry name addr mode ports p bad neterr n rc
   local -a entries
   # read -ra, а не «for entry in $PORT_PROBES»: [::1] раскрылся бы как шаблон имён файлов.
-  read -ra entries <<<"${PORT_PROBES:-}"
+  IFS=$' \t\n' read -r -d '' -a entries <<<"${PORT_PROBES:-}" || true
   for entry in "${entries[@]}"; do
-    if ! [[ $entry =~ ^([^=:]+)=(.+):(open|closed):([0-9]+(,[0-9]+)*)$ ]]; then
+    if ! [[ $entry =~ ^([A-Za-z0-9_.-]+)=(.+):(open|closed):([0-9]+(,[0-9]+)*)$ ]] || [ -z "$(netprobe_addr "${BASH_REMATCH[2]}")" ]; then
       name=${entry%%=*}
       [[ $entry == *=* && $name =~ ^[A-Za-z0-9_.-]+$ ]] || name="?"
       note "ports:$name" warn "запись PORT_PROBES не разобрана" "проверить PORT_PROBES в /etc/monitoring.env"
@@ -115,9 +131,9 @@ netprobe_ports() {
 netprobe_pgs() {
   local entry name addr port
   local -a entries
-  read -ra entries <<<"${PG_PROBES:-}"
+  IFS=$' \t\n' read -r -d '' -a entries <<<"${PG_PROBES:-}" || true
   for entry in "${entries[@]}"; do
-    if ! [[ $entry =~ ^([^=:]+)=(.+):([0-9]+)$ ]]; then
+    if ! [[ $entry =~ ^([A-Za-z0-9_.-]+)=(.+):([0-9]+)$ ]] || [ -z "$(netprobe_addr "${BASH_REMATCH[2]}")" ]; then
       name=${entry%%=*}
       [[ $entry == *=* && $name =~ ^[A-Za-z0-9_.-]+$ ]] || name="?"
       note "pgremote:$name" warn "запись PG_PROBES не разобрана" "проверить PG_PROBES в /etc/monitoring.env"
@@ -138,7 +154,7 @@ netprobe_mcps() {
   local name var url expect auth_file auth resp code body
   local -a names
   local init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"monitoring","version":"1"}}}'
-  read -ra names <<<"${MCP_PROBES:-}"
+  IFS=$' \t\n' read -r -d '' -a names <<<"${MCP_PROBES:-}" || true
   for name in "${names[@]}"; do
     var=${name^^}
     var=MCP_PROBE_${var//[^A-Z0-9]/_}
@@ -167,6 +183,7 @@ netprobe_mcps() {
       continue
     fi
     auth=$(head -n1 "$auth_file" 2>/dev/null) || auth=""
+    auth=${auth%$'\r'} # файл с переводами строк CRLF
     case "$auth" in
       bearer=?*) resp=$(netprobe_post_cfg "$url" "$init" "${auth#bearer=}" | netprobe_http) ;;
       url=?*) resp=$(netprobe_post_cfg "${auth#url=}" "$init" | netprobe_http) ;;

@@ -27,7 +27,7 @@ ec2idle_check() {
   local -a entries
   max=${EC2_IDLE_MAX_MIN:-120}
   [[ $max =~ ^[0-9]+$ ]] || max=120
-  read -ra entries <<<"${EC2_IDLE_WATCH:-}"
+  IFS=$' \t\n' read -r -d '' -a entries <<<"${EC2_IDLE_WATCH:-}" || true
   for entry in "${entries[@]}"; do
     if ! [[ $entry =~ ^([A-Za-z0-9_.-]+)=([A-Za-z0-9-]+)@([a-z0-9-]+)$ ]]; then
       name=${entry%%=*}
