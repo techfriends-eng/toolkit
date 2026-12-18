@@ -32,7 +32,15 @@ START=$(date +%s)
 CODE=$?
 DUR=$(( $(date +%s) - START ))
 
-sudo -u postgres psql -qtAX -d "$DB" >/dev/null 2>&1 <<SQL
+# Та же развилка, что в check.sh: локально пишет владелец базы, удалённый хост — ролью только на
+# вставку по MON_DB_URL. Колонка host отвечает на вопрос «чья это задача», иначе задачи wsa100 и
+# auto08 с одинаковыми именами слиплись бы в одну историю.
+MON_HOST="${MON_HOST:-${MONITOR_NAME:-$(hostname -s)}}"
+if [ -n "${MON_DB_URL:-}" ]; then
+  mon_psql() { psql -qtAX "$MON_DB_URL"; }
+else
+  mon_psql() { sudo -u postgres psql -qtAX -d "$DB"; }
+  mon_psql >/dev/null 2>&1 <<SQL
 create table if not exists job_runs (
   id bigserial primary key,
   job text not null,
@@ -41,9 +49,14 @@ create table if not exists job_runs (
   duration_s int not null,
   exit_code int not null
 );
+alter table job_runs add column if not exists host text not null default 'auto08';
 create index if not exists job_runs_job_idx on job_runs (job, finished_at desc);
-insert into job_runs (job, started_at, duration_s, exit_code)
-values ('${NAME//\'/}', to_timestamp($START), $DUR, $CODE);
+create index if not exists job_runs_host_idx on job_runs (host, job, finished_at desc);
+SQL
+fi
+mon_psql >/dev/null 2>&1 <<SQL
+insert into job_runs (host, job, started_at, duration_s, exit_code)
+values ('${MON_HOST//\'/}', '${NAME//\'/}', to_timestamp($START), $DUR, $CODE);
 SQL
 
 # Повторную тревогу об одной и той же падающей задаче шлём не чаще, чем раз в
