@@ -26,7 +26,7 @@ netprobe_tcp() {
   local err rc t
   t=$(netprobe_timeout)
   # Сначала имя: зависший резолвер оборвался бы таймаутом и выглядел бы как закрытый порт. IP-адрес getent отдаёт сразу.
-  timeout "$t" getent ahosts "$1" >/dev/null 2>&1 || return 2
+  timeout "$t" getent ahosts -- "$1" >/dev/null 2>&1 || return 2
   # Адрес и порт идут аргументами, а не в текст команды: запись из конфига не должна исполняться.
   # LC_ALL=C — чтобы текст ошибки не зависел от локали хоста.
   # shellcheck disable=SC2016  # $1 и $2 раскрывает внутренний bash
