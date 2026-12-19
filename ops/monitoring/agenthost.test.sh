@@ -118,7 +118,7 @@ CLI_OUT=$'codex\t0.174\t0.174.0\tok\ngrok\t2.0.13\t1.0.112\tdrift\nclaude\t-\t2.
 CLI_RC=1
 agenthost_cli_run() {
   echo run >>"$tmp/cli.calls"
-  printf '%s\n' "$CLI_OUT" | head -c 4096 >"$1"
+  printf '%s\n' "$CLI_OUT" >"$1"
   return "$CLI_RC"
 }
 calls() { wc -l <"$tmp/cli.calls" | tr -d ' '; }
@@ -167,7 +167,7 @@ agenthost_alive() { [ "$1" = 111 ]; }
 rm -f "$AGENT_CLI_CACHE"
 t0=$(date +%s)
 reset
-AGENT_CLI_CHECK_TIMEOUT=1 AGENT_CLI_CHECK_CMD='trap "" TERM; printf "codex\t0.174\t0.174.0\tok\n"; sleep 30' agenthost_check
+AGENT_CLI_CHECK_TIMEOUT=1 AGENT_CLI_CHECK_CMD='trap "" TERM; printf "codex\t0.174\t0.174.0\tok\n"; setsid sleep 40 & sleep 40' agenthost_check
 t1=$(date +%s)
 [ $((t1 - t0)) -lt 15 ] && [ "${SEV[agent:cli]}" = ok ] && [[ ${VAL[agent:cli]} == *"не проверены"* ]] && ok "зависшая команда добивается, ответ не принят" || bad "зависание" "$((t1 - t0)) с ${VAL[agent:cli]:-}"
 # Отметка с знаком шаблона в пути не раскрывается.

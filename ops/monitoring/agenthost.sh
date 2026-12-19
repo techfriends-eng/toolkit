@@ -48,11 +48,14 @@ agenthost_gitdir() {
 }
 
 # Запуск команды версий: вывод — в файл $1, код — её код. Отдельной функцией — чтобы тест подменил её.
-# Не дольше 100 с и ещё 5 с на SIGKILL: зависший sudo или CLI не должен держать такт проверки. Вывод идёт в файл,
-# а не в $(…): потомок, оставивший себе stdout, не удержит чтение. В файл попадает не больше 4 КБ.
+# Не дольше 100 с и ещё 5 с на SIGKILL: зависший sudo или CLI не должен держать такт проверки. Вывод идёт прямо в
+# файл, без $(…) и без конвейера: потомок команды, переживший timeout и оставивший себе stdout, держал бы чтение
+# до своего конца. Размер файла ограничен ulimit (64 КБ), разбор берёт из него первые 4 КБ.
 agenthost_cli_run() {
-  timeout -k 5 "${AGENT_CLI_CHECK_TIMEOUT:-100}" bash -c "$AGENT_CLI_CHECK_CMD" </dev/null 2>/dev/null | head -c 4096 >"$1"
-  return "${PIPESTATUS[0]}"
+  (
+    ulimit -f 64 2>/dev/null
+    timeout -k 5 "${AGENT_CLI_CHECK_TIMEOUT:-100}" bash -c "$AGENT_CLI_CHECK_CMD" </dev/null >"$1" 2>/dev/null
+  )
 }
 
 # Разбор ответа: печатает «число_строк|расхождения|не_узнать». Строка не того вида (сообщение об ошибке, старая
@@ -74,7 +77,7 @@ agenthost_cli_parse() {
         unknown="$unknown $a"
         ;;
     esac
-  done <"$1"
+  done < <(head -c 4096 "$1" 2>/dev/null)
   echo "$n|$drift|$unknown"
 }
 
@@ -99,6 +102,7 @@ agenthost_cli_check() {
       res=$(agenthost_cli_parse "$tmpf")
       if { [ "$rc" = 0 ] || [ "$rc" = 1 ]; } && [ "${res%%|*}" -gt 0 ]; then
         chmod 600 "$tmpf" 2>/dev/null
+        truncate -s '<4096' "$tmpf" 2>/dev/null
         mv -f "$tmpf" "$cache" 2>/dev/null && src=$cache
       fi
       rm -f "$tmpf"
