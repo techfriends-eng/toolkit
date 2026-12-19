@@ -184,6 +184,15 @@ reset
 AGENT_CLI_CHECK_TIMEOUT=1 AGENT_CLI_CHECK_CMD='trap "" TERM; printf "codex\t0.174\t0.174.0\tok\n"; setsid sleep 40 & sleep 40' agenthost_check
 t1=$(date +%s)
 [ $((t1 - t0)) -lt 15 ] && [ "${SEV[agent:cli]}" = ok ] && [[ ${VAL[agent:cli]} == *"не проверены"* ]] && ok "зависшая команда добивается, ответ не принят" || bad "зависание" "$((t1 - t0)) с ${VAL[agent:cli]:-}"
+# Потомок команды дописывает вывод после её конца: в кэш дописанное не попадает; посторонний файл рядом цел.
+rm -f "$AGENT_CLI_CACHE"
+touch -d '2 hours ago' "$AGENT_CLI_CACHE.backup"
+reset
+AGENT_CLI_CHECK_CMD='printf "codex\t1\t1\tok\n"; (sleep 0.5; printf "grok\t1\t2\tdrift\n") &' agenthost_check
+sleep 1
+[ "$(wc -l <"$AGENT_CLI_CACHE")" = 1 ] && ok "потомок не дописывает в кэш" || bad "дозапись в кэш" "$(cat "$AGENT_CLI_CACHE" 2>&1)"
+[ -e "$AGENT_CLI_CACHE.backup" ] && ok "посторонний файл рядом с кэшем не удалён" || bad "уборка" "удалён"
+[ -z "$(find "$(dirname "$AGENT_CLI_CACHE")" -name '*.tmp.*')" ] && ok "временных файлов не осталось" || bad "временные файлы" "остались"
 # Отметка с знаком шаблона в пути не раскрывается.
 reset
 (cd "$tmp" && AGENT_QUEUE_TICK_FILES="$tmp/tick-*" agenthost_check && [[ ${VAL[agent:queue_tick]} == *"tick-*:нет"* ]]) && ok "шаблон в пути отметки не раскрывается" || bad "шаблон отметки" "раскрылся"

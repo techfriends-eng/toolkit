@@ -99,7 +99,7 @@ agenthost_cli_parse() {
 # таймаут или мусор не кэшируются, проверка повторится на следующем такте.
 agenthost_cli_check() {
   local cache=${AGENT_CLI_CACHE:-/var/lib/monitoring/agent_cli} every=${AGENT_CLI_CHECK_EVERY_MIN:-360}
-  local age tmpf rc=0 res n drift unknown src=""
+  local age tmpf="" out="" rc=0 res n drift unknown src=""
   [[ $every =~ ^[0-9]+$ ]] || every=360
   age=$(agenthost_age_min "$cache")
   # Отрицательный возраст (часы перевели назад) — тоже повод обновить.
@@ -109,16 +109,21 @@ agenthost_cli_check() {
     mkdir -p "$(dirname "$cache")" 2>/dev/null
     # Свой временный файл на запуск (0600): параллельные check.sh и сводка не портят кэш друг другу.
     # Временные файлы прерванных проверок (такт убит до rm) убираются при следующем обновлении.
-    find "$(dirname "$cache")" -maxdepth 1 -name "$(basename "$cache").??????" -mmin +30 -delete 2>/dev/null
-    if tmpf=$(mktemp "$cache.XXXXXX" 2>/dev/null); then
-      agenthost_cli_run "$tmpf" || rc=$?
+    find "$(dirname "$cache")" -maxdepth 1 -type f -name "$(basename "$cache").tmp.??????" -mmin +30 -delete 2>/dev/null
+    # Имя с «.tmp.»: уборка выше не заденет посторонние файлы рядом с кэшем (agent_cli.backup и подобные).
+    if tmpf=$(mktemp "$cache.tmp.XXXXXX" 2>/dev/null) && out=$(mktemp "$cache.tmp.XXXXXX" 2>/dev/null); then
+      agenthost_cli_run "$out" || rc=$?
+      # Проверяется и публикуется копия: в файл вывода потомок команды, переживший её, может дописать и после
+      # проверки, а копия ему недоступна.
+      head -c 8192 "$out" >"$tmpf" 2>/dev/null
+      rm -f "$out"
       res=$(agenthost_cli_parse "$tmpf")
       if { [ "$rc" = 0 ] || [ "$rc" = 1 ]; } && agenthost_cli_fits "$tmpf" && [ "${res%%|*}" -gt 0 ]; then
         chmod 600 "$tmpf" 2>/dev/null
         mv -f "$tmpf" "$cache" 2>/dev/null && src=$cache
       fi
-      rm -f "$tmpf"
     fi
+    rm -f "${tmpf:-}" "${out:-}"
   fi
   if [ -z "$src" ]; then
     # Команда не ответила — не расхождение: ok с пометкой, чтобы сбой sudo не выглядел как смена версии.
