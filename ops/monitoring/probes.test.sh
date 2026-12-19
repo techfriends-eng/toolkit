@@ -192,6 +192,24 @@ is "ec2: running без даты — не ok" ec2:nodate warn
 is "ec2: имя с дефисом" ec2:my-host warn
 is "ec2: запись без @ видна" ec2:noat warn
 is "ec2: запись с кривым именем видна" "ec2:?" warn
+# Потолок непрерывной работы: занятый хост дольше EC2_IDLE_HARD_MAX_MIN — warn; ниже потолка и без потолка — ok.
+reset
+EC2_IDLE_WATCH="busy=i-busy@r fresh=i-fresh@r idle=i-idle@r"
+EC2_IDLE_HARD_MAX_MIN=180
+ec2idle_check
+is "ec2: занят дольше потолка" ec2:busy warn
+[[ ${VAL[ec2:busy]} == *"потолок 180"* ]] && ok "ec2: потолок в тексте" || bad "ec2: потолок в тексте" "${VAL[ec2:busy]}"
+is "ec2: потолок не трогает недавно включённый" ec2:fresh ok
+[[ ${VAL[ec2:idle]} == *"без прогона"* ]] && ok "ec2: простой важнее потолка" || bad "ec2: простой важнее потолка" "${VAL[ec2:idle]}"
+reset
+EC2_IDLE_HARD_MAX_MIN=300
+ec2idle_check
+is "ec2: занят ниже потолка" ec2:busy ok
+reset
+EC2_IDLE_HARD_MAX_MIN=мусор
+ec2idle_check
+is "ec2: нечисловой потолок выключен" ec2:busy ok
+unset EC2_IDLE_HARD_MAX_MIN
 # Настоящий ec2idle_describe с подставным aws: только describe-instances, файл ключа — через окружение.
 cat >"$tmp/bin/aws" <<AWS
 #!/usr/bin/env bash
