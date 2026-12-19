@@ -10,7 +10,9 @@
 #   AGENT_QUEUE_CRON_USERS   пользователи, в crontab которых обязана быть строка agent-queue
 #   AGENT_TASKS_CHECKOUTS    рабочие деревья ветки agent-tasks; свежесть — время последнего fetch
 #   AGENT_TASKS_MAX_AGE_MIN  порог свежести в минутах (120)
-#   AGENT_QUEUE_TICK_FILES   файлы-отметки прохода очереди (agent-queue трогает ~/.agent-queue/.tick каждый проход)
+#   AGENT_QUEUE_TICK_FILES   файлы-отметки прохода очереди через пробел (agent-queue трогает ~/.agent-queue/.tick
+#                            каждый проход). Пути без пробелов и знаков шаблона. Включать после первого прохода
+#                            обновлённой очереди: файла нет — warn. Очередь выключили — убрать и переменную.
 #   AGENT_QUEUE_TICK_MAX_MIN сколько минут отметка может не обновляться (20)
 #   AGENT_CLI_CHECK_CMD      команда, печатающая версии CLI агентов: строки «агент<TAB>закреплено<TAB>факт<TAB>статус»
 #                            (bds-overseer `agent-run versions`), например
@@ -45,30 +47,22 @@ agenthost_gitdir() {
   fi
 }
 
-# Вывод команды версий. Отдельной функцией — чтобы тест подменил её. Не дольше 2 мин: каждый CLI отвечает секунды,
-# но зависший sudo или CLI не должен держать такт проверки.
-agenthost_cli_run() { timeout "${AGENT_CLI_CHECK_TIMEOUT:-120}" bash -c "$AGENT_CLI_CHECK_CMD" 2>/dev/null; }
+# Запуск команды версий: вывод — в файл $1, код — её код. Отдельной функцией — чтобы тест подменил её.
+# Не дольше 100 с и ещё 5 с на SIGKILL: зависший sudo или CLI не должен держать такт проверки. Вывод идёт в файл,
+# а не в $(…): потомок, оставивший себе stdout, не удержит чтение. В файл попадает не больше 4 КБ.
+agenthost_cli_run() {
+  timeout -k 5 "${AGENT_CLI_CHECK_TIMEOUT:-100}" bash -c "$AGENT_CLI_CHECK_CMD" </dev/null 2>/dev/null | head -c 4096 >"$1"
+  return "${PIPESTATUS[0]}"
+}
 
-# Версии CLI агентов против закреплённых (план мониторинга 12.12, MON-18). CLI обновляются сами или руками на одном
-# хосте, и агент начинает вести себя иначе, чем описано в профиле. Сверку делает сама команда (закрепление лежит в
-# её репо), здесь — только чтение статусов. Ответ сохраняется: звать пять CLI каждый такт незачем.
-agenthost_cli_check() {
-  local cache=${AGENT_CLI_CACHE:-/var/lib/monitoring/agent_cli} every=${AGENT_CLI_CHECK_EVERY_MIN:-360}
-  local age out a pin act st drift="" unknown="" n=0
-  [[ $every =~ ^[0-9]+$ ]] || every=360
-  age=$(agenthost_age_min "$cache")
-  if [ -z "$age" ] || [ "$age" -ge "$every" ] || [ ! -s "$cache" ]; then
-    # Код 1 у команды — «есть расхождение», вывод при этом полный: берётся вывод, а не код.
-    out=$(agenthost_cli_run) || true
-    if [ -n "$out" ]; then
-      printf '%s\n' "$out" >"$cache.tmp" 2>/dev/null && mv -f "$cache.tmp" "$cache" 2>/dev/null
-    fi
-  else
-    out=$(cat "$cache" 2>/dev/null)
-  fi
+# Разбор ответа: печатает «число_строк|расхождения|не_узнать». Строка не того вида (сообщение об ошибке, старая
+# версия команды, слишком длинное поле) пропускается: значения идут в текст проверки. Не больше 20 строк.
+agenthost_cli_parse() {
+  local a pin act st n=0 drift="" unknown="" seen=0
   while IFS=$'\t' read -r a pin act st _; do
-    # Строка не того вида (сообщение об ошибке, старая версия команды) пропускается: значения идут в текст проверки.
-    [[ $a =~ ^[A-Za-z0-9_-]+$ && $pin =~ ^[A-Za-z0-9._-]+$ && $act =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    seen=$((seen + 1))
+    [ "$seen" -le 20 ] || break
+    [[ $a =~ ^[A-Za-z0-9_-]{1,24}$ && $pin =~ ^[A-Za-z0-9._-]{1,24}$ && $act =~ ^[A-Za-z0-9._-]{1,24}$ ]] || continue
     case $st in
       ok | unpinned | absent) n=$((n + 1)) ;;
       drift)
@@ -80,15 +74,53 @@ agenthost_cli_check() {
         unknown="$unknown $a"
         ;;
     esac
-  done <<<"$out"
-  if [ "$n" = 0 ]; then
+  done <"$1"
+  echo "$n|$drift|$unknown"
+}
+
+# Версии CLI агентов против закреплённых (план мониторинга 12.12, MON-18). CLI обновляются сами или руками на одном
+# хосте, и агент начинает вести себя иначе, чем описано в профиле. Сверку делает сама команда (закрепление лежит в
+# её репо), здесь — только чтение статусов. Ответ сохраняется: звать пять CLI каждый такт незачем. В кэш идёт
+# только полный ответ: код команды 0 или 1 (1 — «есть расхождение») и хотя бы одна строка нужного вида. Обрыв,
+# таймаут или мусор не кэшируются, проверка повторится на следующем такте.
+agenthost_cli_check() {
+  local cache=${AGENT_CLI_CACHE:-/var/lib/monitoring/agent_cli} every=${AGENT_CLI_CHECK_EVERY_MIN:-360}
+  local age tmpf rc=0 res n drift unknown src=""
+  [[ $every =~ ^[0-9]+$ ]] || every=360
+  age=$(agenthost_age_min "$cache")
+  # Отрицательный возраст (часы перевели назад) — тоже повод обновить.
+  if [ -n "$age" ] && [ "$age" -ge 0 ] && [ "$age" -lt "$every" ] && [ -s "$cache" ]; then
+    src=$cache
+  else
+    mkdir -p "$(dirname "$cache")" 2>/dev/null
+    # Свой временный файл на запуск (0600): параллельные check.sh и сводка не портят кэш друг другу.
+    if tmpf=$(mktemp "$cache.XXXXXX" 2>/dev/null); then
+      agenthost_cli_run "$tmpf" || rc=$?
+      res=$(agenthost_cli_parse "$tmpf")
+      if { [ "$rc" = 0 ] || [ "$rc" = 1 ]; } && [ "${res%%|*}" -gt 0 ]; then
+        chmod 600 "$tmpf" 2>/dev/null
+        mv -f "$tmpf" "$cache" 2>/dev/null && src=$cache
+      fi
+      rm -f "$tmpf"
+    fi
+  fi
+  if [ -z "$src" ]; then
     # Команда не ответила — не расхождение: ok с пометкой, чтобы сбой sudo не выглядел как смена версии.
-    note agent:cli ok "версии CLI не проверены: команда не ответила" "$AGENT_CLI_CHECK_CMD"
+    note agent:cli ok "версии CLI не проверены: команда не ответила (код $rc)" "$AGENT_CLI_CHECK_CMD"
+    return 0
+  fi
+  res=$(agenthost_cli_parse "$src")
+  n=${res%%|*}
+  res=${res#*|}
+  drift=${res%%|*} unknown=${res#*|}
+  if [ "$n" = 0 ]; then
+    rm -f "$cache"
+    note agent:cli ok "версии CLI не проверены: сохранённый ответ не разобран" "$AGENT_CLI_CHECK_CMD"
   elif [ -n "$drift" ]; then
-    note agent:cli warn "версия CLI расходится с закреплённой:$drift${unknown:+; не узнать:$unknown}" \
+    note agent:cli warn "версия CLI расходится с закреплённой:${drift:0:300}${unknown:+; не узнать:${unknown:0:150}}" \
       "agent-run versions; закрепление — AGENT_CLI_PINS в bds-overseer ops/agent-profiles.sh"
   else
-    note agent:cli ok "версии CLI совпадают с закреплёнными${unknown:+; не узнать:$unknown}"
+    note agent:cli ok "версии CLI совпадают с закреплёнными${unknown:+; не узнать:${unknown:0:150}}"
   fi
 }
 
@@ -156,7 +188,10 @@ agenthost_check() {
   # cron остановлен. Отметку agent-queue трогает в начале каждого прохода, до всех проверок.
   if [[ ${AGENT_QUEUE_TICK_FILES:-} =~ [^[:space:]] ]]; then
     local f tick="" tmax=${AGENT_QUEUE_TICK_MAX_MIN:-20}
-    for f in $AGENT_QUEUE_TICK_FILES; do
+    local -a ticks
+    # read -ra, а не «for f in $…»: знак шаблона в пути не раскроется именами файлов.
+    read -ra ticks <<<"$AGENT_QUEUE_TICK_FILES"
+    for f in "${ticks[@]}"; do
       age=$(agenthost_age_min "$f")
       if [ -z "$age" ]; then
         tick="$tick $f:нет"
