@@ -118,7 +118,7 @@ CLI_OUT=$'codex\t0.174\t0.174.0\tok\ngrok\t2.0.13\t1.0.112\tdrift\nclaude\t-\t2.
 CLI_RC=1
 agenthost_cli_run() {
   echo run >>"$tmp/cli.calls"
-  printf '%s\n' "$CLI_OUT" >"$1"
+  printf "%s${CLI_NL-\n}" "$CLI_OUT" >"$1"
   return "$CLI_RC"
 }
 calls() { wc -l <"$tmp/cli.calls" | tr -d ' '; }
@@ -155,11 +155,25 @@ cli
 CLI_OUT='' CLI_RC=0
 cli
 [ "${SEV[agent:cli]}" = ok ] && [[ ${VAL[agent:cli]} == *"не проверены"* ]] && ok "пустой ответ — не проверено" || bad "пустой ответ" "${VAL[agent:cli]:-}"
-# Объём: длинное поле и сотни строк не раздувают текст проверки.
+# Последняя строка без перевода строки не теряется.
+rm -f "$AGENT_CLI_CACHE"
+CLI_OUT=$'codex\t0.174\t0.174.0\tok\ngrok\t2.0.13\t1.0.112\tdrift' CLI_RC=1 CLI_NL=''
+cli
+[ "${SEV[agent:cli]}" = warn ] && [[ ${VAL[agent:cli]} == *"grok:1.0.112≠2.0.13"* ]] && ok "последняя строка без перевода строки разобрана" || bad "строка без \\n" "${SEV[agent:cli]:-} ${VAL[agent:cli]:-}"
+unset CLI_NL
+# Больше 20 строк — ответ неполный для разбора: не кэшируется (расхождение в 21-й строке потерялось бы).
+rm -f "$AGENT_CLI_CACHE"
+CLI_OUT=$(for i in $(seq 1 20); do printf 'a%s\t1\t1\tok\n' "$i"; done; printf 'grok\t2\t1\tdrift\n') CLI_RC=1
+cli
+[ "${SEV[agent:cli]}" = ok ] && [[ ${VAL[agent:cli]} == *"не проверены"* ]] && [ ! -e "$AGENT_CLI_CACHE" ] && ok "ответ длиннее 20 строк не кэшируется" || bad "21 строка" "${SEV[agent:cli]:-} ${VAL[agent:cli]:-}"
+# Объём: ответ больше 4 КБ не принимается, длинное поле в текст проверки не идёт.
 CLI_OUT=$(printf 'grok\t2.0.13\t%s\tdrift\n' "$(printf 'x%.0s' $(seq 1 200))"
   for i in $(seq 1 500); do printf 'a%s\t1\t2\tdrift\n' "$i"; done) CLI_RC=1
 cli
-[ "${SEV[agent:cli]}" = warn ] && [ "${#VAL[agent:cli]}" -lt 600 ] && [[ ${VAL[agent:cli]} != *xxxxxxxxxx* ]] && ok "длинный ответ обрезан" || bad "объём" "${#VAL[agent:cli]}"
+[ "${SEV[agent:cli]}" = ok ] && [[ ${VAL[agent:cli]} == *"не проверены"* ]] && [ ! -e "$AGENT_CLI_CACHE" ] && ok "ответ больше 4 КБ не кэшируется" || bad "объём" "${VAL[agent:cli]:-}"
+CLI_OUT=$(printf 'grok\t2.0.13\t%s\tdrift\ncodex\t1\t2\tdrift\n' "$(printf 'x%.0s' $(seq 1 200))") CLI_RC=1
+cli
+[ "${SEV[agent:cli]}" = warn ] && [[ ${VAL[agent:cli]} != *xxxxxxxxxx* ]] && ok "строка с длинным полем пропущена" || bad "длинное поле" "${VAL[agent:cli]:-}"
 # Настоящий запуск: зависшая команда, игнорирующая SIGTERM, не держит проверку.
 unset -f agenthost_cli_run
 . "$HERE/agenthost.sh"
