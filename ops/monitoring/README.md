@@ -21,7 +21,7 @@
 | `envread.sh` | Env сервиса читается его пользователем (`env:<пользователь>`, crit): `/etc/<имя>.env` для каждого существующего пользователя `<имя>`. `MONITOR_ENV_FILES` — явный список `пользователь:файл`, `MONITOR_ENV_SKIP` — исключения. Тесты — `envread.test.sh`. |
 | `jobs.sh` | Задачи по расписанию, ключ `job:<имя>`: просрочка (нет успеха два интервала — warn, четыре — crit) и провалы подряд после последнего успеха (не меньше `job_schedule.fail_threshold` — warn, вдвое больше — crit). Порог по умолчанию 3, для задач с ритмом от 240 минут — 1. Колонку ставит `job_schedule.sql` (из `install.sh`). Тесты — `jobs.test.sh`. |
 | `summary.sh` | Утренняя сводка по категориям: проблемы целиком, остальное одной строкой на группу, задачи — «N/M в срок». Группы проверок проектов — `MONITOR_GROUPS`, короткое «ок» — `MONITOR_QUIET`. Тесты — `summary.test.sh`. |
-| `agenthost.sh` | Хост агентов (MON-08): оборванные запуски `agent-run`, `.pending` старше часа, строка `agent-queue` в crontab, свежесть checkout `agent-tasks`. Включается переменными `AGENT_*`. Тесты — `agenthost.test.sh`. |
+| `agenthost.sh` | Хост агентов (MON-08): оборванные запуски `agent-run`, `.pending` старше часа, строка `agent-queue` в crontab, свежесть checkout `agent-tasks`; отметка прохода очереди (`agent:queue_tick`) и версии CLI против закреплённых (`agent:cli`, MON-18). Включается переменными `AGENT_*`. Тесты — `agenthost.test.sh`. |
 | `statesink.sh` | Выгрузка состояния в `health.check_state` с `host` для хоста без надзора (`MONITORING_STATE_SINK`). Тесты — `statesink.test.sh`. |
 | `checks.d/` | Подключаемые проверки проектов; лежат в репо своих проектов (`ops/checks.d/`), ставятся копированием. |
 | `runjob.sh` | Обёртка cron-задач: запись прогона в `job_runs`, тревога при ненулевом коде. |
@@ -73,6 +73,8 @@
     AGENT_RUNS_DIRS="/home/ubuntu/.agent-runs"
     AGENT_QUEUE_CRON_USERS="ubuntu"
     AGENT_TASKS_CHECKOUTS="/home/ubuntu/work/bds-content-grok-agent-tasks"
+    AGENT_QUEUE_TICK_FILES="/home/ubuntu/.agent-queue/.tick"
+    AGENT_CLI_CHECK_CMD="sudo -n -u ubuntu -H /usr/local/bin/agent-run versions"
     MONITOR_SHADOW="agent:*"                # новые проверки неделю в тени: журнал и state, без Telegram
     MONITORING_HOST=wsa100
     MONITORING_STATE_SINK="sudo -u ubuntu ssh supan8n 'docker exec -i supabase-db psql -qX -v ON_ERROR_STOP=1 -U postgres -d postgres'"

@@ -22,7 +22,8 @@
 #                        но в Telegram не уходит — «тень» для новых проверок. Глушится только Telegram:
 #                        crit в тени по-прежнему даёт worst=crit и /fail в healthchecks.io
 #   MONITORING_HOST, MONITORING_STATE_SINK — выгрузка состояния в health.check_state, см. statesink.sh
-#   AGENT_RUNS_DIRS, AGENT_QUEUE_CRON_USERS, AGENT_TASKS_CHECKOUTS — проверки хоста агентов, см. agenthost.sh
+#   AGENT_RUNS_DIRS, AGENT_QUEUE_CRON_USERS, AGENT_TASKS_CHECKOUTS, AGENT_QUEUE_TICK_FILES, AGENT_CLI_CHECK_CMD —
+#                        проверки хоста агентов, см. agenthost.sh
 #   PORT_PROBES, PG_PROBES, MCP_PROBES — пробы соседних хостов и MCP-шлюзов, см. netprobe.sh
 #   EC2_IDLE_WATCH — забытый включённым инстанс EC2, см. ec2idle.sh
 #   TG_POLLERS — Telegram-поллеры, см. tgpoll.sh;  FEEDS_DB — доля упавших лент, см. feeds.sh
@@ -151,7 +152,7 @@ if [ -r "$(dirname "$0")/envread.sh" ]; then
 fi
 
 # --- хост агентов: очередь, задания, оборванные и недосланные запуски (MON-08) ---
-if [ -n "${AGENT_RUNS_DIRS:-}${AGENT_QUEUE_CRON_USERS:-}${AGENT_TASKS_CHECKOUTS:-}" ]; then
+if [ -n "${AGENT_RUNS_DIRS:-}${AGENT_QUEUE_CRON_USERS:-}${AGENT_TASKS_CHECKOUTS:-}${AGENT_QUEUE_TICK_FILES:-}${AGENT_CLI_CHECK_CMD:-}" ]; then
   # shellcheck source=/dev/null  # рядом с check.sh
   . "$(dirname "$0")/agenthost.sh"
   agenthost_check
