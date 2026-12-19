@@ -10,8 +10,15 @@
 #   AGENT_QUEUE_CRON_USERS   пользователи, в crontab которых обязана быть строка agent-queue
 #   AGENT_TASKS_CHECKOUTS    рабочие деревья ветки agent-tasks; свежесть — время последнего fetch
 #   AGENT_TASKS_MAX_AGE_MIN  порог свежести в минутах (120)
+#   AGENT_QUEUE_TICK_FILES   файлы-отметки прохода очереди (agent-queue трогает ~/.agent-queue/.tick каждый проход)
+#   AGENT_QUEUE_TICK_MAX_MIN сколько минут отметка может не обновляться (20)
+#   AGENT_CLI_CHECK_CMD      команда, печатающая версии CLI агентов: строки «агент<TAB>закреплено<TAB>факт<TAB>статус»
+#                            (bds-overseer `agent-run versions`), например
+#                            sudo -n -u ubuntu -H /usr/local/bin/agent-run versions
+#   AGENT_CLI_CHECK_EVERY_MIN  как часто её звать (360): между вызовами берётся сохранённый ответ
+#   AGENT_CLI_CACHE          где он лежит (/var/lib/monitoring/agent_cli)
 #
-# Ключи: agent:orphaned, agent:pending, agent:queue_cron, agent:tasks_fresh.
+# Ключи: agent:orphaned, agent:pending, agent:queue_cron, agent:tasks_fresh, agent:queue_tick, agent:cli.
 
 # Жив ли процесс. Отдельной функцией — чтобы тест подменил её.
 agenthost_alive() { kill -0 "$1" 2>/dev/null; }
@@ -35,6 +42,53 @@ agenthost_gitdir() {
     case "$g" in /*) echo "$g" ;; *) echo "$1/$g" ;; esac
   else
     echo "$1/.git"
+  fi
+}
+
+# Вывод команды версий. Отдельной функцией — чтобы тест подменил её. Не дольше 2 мин: каждый CLI отвечает секунды,
+# но зависший sudo или CLI не должен держать такт проверки.
+agenthost_cli_run() { timeout "${AGENT_CLI_CHECK_TIMEOUT:-120}" bash -c "$AGENT_CLI_CHECK_CMD" 2>/dev/null; }
+
+# Версии CLI агентов против закреплённых (план мониторинга 12.12, MON-18). CLI обновляются сами или руками на одном
+# хосте, и агент начинает вести себя иначе, чем описано в профиле. Сверку делает сама команда (закрепление лежит в
+# её репо), здесь — только чтение статусов. Ответ сохраняется: звать пять CLI каждый такт незачем.
+agenthost_cli_check() {
+  local cache=${AGENT_CLI_CACHE:-/var/lib/monitoring/agent_cli} every=${AGENT_CLI_CHECK_EVERY_MIN:-360}
+  local age out a pin act st drift="" unknown="" n=0
+  [[ $every =~ ^[0-9]+$ ]] || every=360
+  age=$(agenthost_age_min "$cache")
+  if [ -z "$age" ] || [ "$age" -ge "$every" ] || [ ! -s "$cache" ]; then
+    # Код 1 у команды — «есть расхождение», вывод при этом полный: берётся вывод, а не код.
+    out=$(agenthost_cli_run) || true
+    if [ -n "$out" ]; then
+      printf '%s\n' "$out" >"$cache.tmp" 2>/dev/null && mv -f "$cache.tmp" "$cache" 2>/dev/null
+    fi
+  else
+    out=$(cat "$cache" 2>/dev/null)
+  fi
+  while IFS=$'\t' read -r a pin act st _; do
+    # Строка не того вида (сообщение об ошибке, старая версия команды) пропускается: значения идут в текст проверки.
+    [[ $a =~ ^[A-Za-z0-9_-]+$ && $pin =~ ^[A-Za-z0-9._-]+$ && $act =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    case $st in
+      ok | unpinned | absent) n=$((n + 1)) ;;
+      drift)
+        n=$((n + 1))
+        drift="$drift $a:$act≠$pin"
+        ;;
+      unknown)
+        n=$((n + 1))
+        unknown="$unknown $a"
+        ;;
+    esac
+  done <<<"$out"
+  if [ "$n" = 0 ]; then
+    # Команда не ответила — не расхождение: ok с пометкой, чтобы сбой sudo не выглядел как смена версии.
+    note agent:cli ok "версии CLI не проверены: команда не ответила" "$AGENT_CLI_CHECK_CMD"
+  elif [ -n "$drift" ]; then
+    note agent:cli warn "версия CLI расходится с закреплённой:$drift${unknown:+; не узнать:$unknown}" \
+      "agent-run versions; закрепление — AGENT_CLI_PINS в bds-overseer ops/agent-profiles.sh"
+  else
+    note agent:cli ok "версии CLI совпадают с закреплёнными${unknown:+; не узнать:$unknown}"
   fi
 }
 
@@ -96,6 +150,29 @@ agenthost_check() {
     else
       note agent:queue_cron ok "agent-queue в crontab"
     fi
+  fi
+
+  # Очередь жива, если проходит: строка в crontab есть и при сломанном окружении, при зависшем замке или когда
+  # cron остановлен. Отметку agent-queue трогает в начале каждого прохода, до всех проверок.
+  if [[ ${AGENT_QUEUE_TICK_FILES:-} =~ [^[:space:]] ]]; then
+    local f tick="" tmax=${AGENT_QUEUE_TICK_MAX_MIN:-20}
+    for f in $AGENT_QUEUE_TICK_FILES; do
+      age=$(agenthost_age_min "$f")
+      if [ -z "$age" ]; then
+        tick="$tick $f:нет"
+      elif [ "$age" -ge "$tmax" ]; then
+        tick="$tick $f:${age}м"
+      fi
+    done
+    if [ -n "$tick" ]; then
+      note agent:queue_tick warn "очередь заданий не проходит (порог $tmax мин):$tick" "tail -20 ~/agent-queue.log; crontab -l | grep agent-queue"
+    else
+      note agent:queue_tick ok "очередь заданий проходит"
+    fi
+  fi
+
+  if [[ ${AGENT_CLI_CHECK_CMD:-} =~ [^[:space:]] ]]; then
+    agenthost_cli_check
   fi
 
   if [[ ${AGENT_TASKS_CHECKOUTS:-} =~ [^[:space:]] ]]; then

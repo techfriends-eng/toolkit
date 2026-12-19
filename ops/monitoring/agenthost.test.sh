@@ -100,4 +100,44 @@ reset
 AGENT_TASKS_MAX_AGE_MIN=600 AGENT_TASKS_CHECKOUTS="$tmp/stale" agenthost_check
 [ "${SEV[agent:tasks_fresh]}" = ok ] && ok "свой порог свежести" || bad "порог" "${VAL[agent:tasks_fresh]:-}"
 
+# Отметка прохода очереди: свежая, старая, нет файла.
+touch "$tmp/tick-new"
+touch -d "@$((AGENTHOST_NOW - 3600))" "$tmp/tick-old"
+reset
+AGENT_QUEUE_TICK_FILES="$tmp/tick-new" agenthost_check
+[ "${SEV[agent:queue_tick]}" = ok ] && ok "очередь проходит" || bad "отметка ok" "${VAL[agent:queue_tick]:-}"
+reset
+AGENT_QUEUE_TICK_FILES="$tmp/tick-new $tmp/tick-old $tmp/tick-none" agenthost_check
+[ "${SEV[agent:queue_tick]}" = warn ] && [[ ${VAL[agent:queue_tick]} == *"tick-old:60м $tmp/tick-none:нет" ]] && ok "старая и пропавшая отметка" || bad "отметка warn" "${VAL[agent:queue_tick]:-}"
+reset
+AGENT_QUEUE_TICK_MAX_MIN=120 AGENT_QUEUE_TICK_FILES="$tmp/tick-old" agenthost_check
+[ "${SEV[agent:queue_tick]}" = ok ] && ok "свой порог отметки" || bad "порог отметки" "${VAL[agent:queue_tick]:-}"
+
+# Версии CLI: вывод команды подменён, ответ сохраняется между тактами.
+calls=0
+CLI_OUT=$'codex\t0.174\t0.174.0\tok\ngrok\t2.0.13\t1.0.112\tdrift\nclaude\t-\t2.1.353\tunpinned\ngemini\t-\t-\tunknown\nagy\t1.5.32\t-\tabsent'
+agenthost_cli_run() {
+  echo run >>"$tmp/cli.calls"
+  printf '%s\n' "$CLI_OUT"
+  return 1
+}
+export AGENT_CLI_CACHE="$tmp/cli.cache"
+reset
+AGENT_CLI_CHECK_CMD="x" agenthost_check
+[ "${SEV[agent:cli]}" = warn ] && [[ ${VAL[agent:cli]} == *": grok:1.0.112≠2.0.13; не узнать: gemini" ]] && ok "расхождение версии — warn" || bad "cli warn" "${VAL[agent:cli]:-}"
+reset
+AGENT_CLI_CHECK_CMD="x" agenthost_check
+[ "$(wc -l <"$tmp/cli.calls")" = 1 ] && [ "${SEV[agent:cli]}" = warn ] && ok "второй такт берёт сохранённый ответ" || bad "кэш" "$(wc -l <"$tmp/cli.calls") ${SEV[agent:cli]:-}"
+CLI_OUT=$'codex\t0.174\t0.174.0\tok\ngrok\t2.0.13\t2.0.13\tok'
+touch -d "@$((AGENTHOST_NOW - 86400))" "$tmp/cli.cache"
+reset
+AGENT_CLI_CHECK_CMD="x" agenthost_check
+[ "${SEV[agent:cli]}" = ok ] && [ "$(wc -l <"$tmp/cli.calls")" = 2 ] && ok "устаревший ответ обновляется, расхождений нет — ok" || bad "cli ok" "${VAL[agent:cli]:-}"
+# Команда вернула мусор или ничего: не расхождение, значения из вывода в текст не идут.
+CLI_OUT=$'agent-run: нет профиля «versions»\n$(id)\tx\ty\tdrift'
+rm -f "$tmp/cli.cache"
+reset
+AGENT_CLI_CHECK_CMD="x" agenthost_check
+[ "${SEV[agent:cli]}" = ok ] && [[ ${VAL[agent:cli]} == *"не проверены"* ]] && ok "мусор в ответе — не проверено, ok" || bad "cli мусор" "${SEV[agent:cli]:-} ${VAL[agent:cli]:-}"
+
 [ "$fails" = 0 ] && echo "все тесты прошли" || { echo "провалов: $fails"; exit 1; }
