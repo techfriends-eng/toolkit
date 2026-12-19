@@ -10,6 +10,9 @@
 #   EC2_IDLE_AWS_CREDENTIALS_FILE  файл ключа IAM только с ec2:DescribeInstances (600 root); пусто — окружение/роль хоста
 #   EC2_IDLE_BUSY_CMD_<ИМЯ>  необязательная команда «занят ли хост» (код 0 — занят: идёт прогон или открыт ssh).
 #                    Вызывается, только когда инстанс включён дольше порога. Не задана — warn по одному времени.
+#   EC2_IDLE_HARD_MAX_MIN  потолок непрерывной работы в минутах: включён дольше — warn, даже если команда занятости
+#                    отвечает «занят» (сломанная проверка аренды или ssh держат хост включённым молча).
+#                    Пусто или 0 — потолка нет.
 
 # «<состояние> <LaunchTime>» инстанса. Отдельной функцией — чтобы тест подменил её.
 ec2idle_describe() {
@@ -23,10 +26,12 @@ ec2idle_describe() {
 ec2idle_busy() { timeout 30 bash -c "$1" >/dev/null 2>&1; }
 
 ec2idle_check() {
-  local entry name id region out state launched up max var cmd
+  local entry name id region out state launched up max hard var cmd
   local -a entries
   max=${EC2_IDLE_MAX_MIN:-120}
   [[ $max =~ ^[0-9]+$ ]] || max=120
+  hard=${EC2_IDLE_HARD_MAX_MIN:-0}
+  [[ $hard =~ ^[0-9]+$ ]] || hard=0
   IFS=$' \t\n' read -r -d '' -a entries <<<"${EC2_IDLE_WATCH:-}" || true
   for entry in "${entries[@]}"; do
     if ! [[ $entry =~ ^([A-Za-z0-9_.-]+)=([A-Za-z0-9-]+)@([a-z0-9-]+)$ ]]; then
@@ -66,7 +71,11 @@ ec2idle_check() {
     var=EC2_IDLE_BUSY_CMD_${var//[^A-Z0-9]/_}
     cmd=${!var:-}
     if [ -n "$cmd" ] && ec2idle_busy "$cmd"; then
-      note "ec2:$name" ok "включён $up мин, занят"
+      if [ "$hard" -gt 0 ] && [ "$up" -ge "$hard" ]; then
+        note "ec2:$name" warn "включён $up мин подряд (потолок $hard), числится занятым" "проверить, что прогон живой, а сторож простоя и аренда работают; выключить вручную, если хост не нужен"
+      else
+        note "ec2:$name" ok "включён $up мин, занят"
+      fi
     elif [ -n "$cmd" ]; then
       note "ec2:$name" warn "включён $up мин без прогона и ssh — сторож простоя не сработал" "проверить хост и выключить вручную, если он не нужен"
     else
