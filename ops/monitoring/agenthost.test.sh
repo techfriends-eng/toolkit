@@ -174,6 +174,13 @@ cli
 CLI_OUT=$(printf 'grok\t2.0.13\t%s\tdrift\ncodex\t1\t2\tdrift\n' "$(printf 'x%.0s' $(seq 1 200))") CLI_RC=1
 cli
 [ "${SEV[agent:cli]}" = warn ] && [[ ${VAL[agent:cli]} != *xxxxxxxxxx* ]] && ok "строка с длинным полем пропущена" || bad "длинное поле" "${VAL[agent:cli]:-}"
+# Сбой копии ответа: head вернул не 0 — ответ считается неполным и не кэшируется, хотя сам он годный.
+rm -f "$AGENT_CLI_CACHE"
+CLI_OUT=$'codex\t0.174\t0.174.0\tok' CLI_RC=0
+head() { command head "$@"; return 1; }
+cli
+unset -f head
+[ "${SEV[agent:cli]}" = ok ] && [[ ${VAL[agent:cli]} == *"не проверены"*"код 74"* ]] && [ ! -e "$AGENT_CLI_CACHE" ] && ok "сбой копии ответа не кэшируется" || bad "сбой копии" "${SEV[agent:cli]:-} ${VAL[agent:cli]:-}"
 # Настоящий запуск: зависшая команда, игнорирующая SIGTERM, не держит проверку.
 unset -f agenthost_cli_run
 . "$HERE/agenthost.sh"
