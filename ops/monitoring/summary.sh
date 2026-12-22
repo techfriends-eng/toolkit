@@ -32,7 +32,7 @@ summary_group_of() { # имя проверки -> название группы
   case $k in
     unit:* | pg | console) echo "⚙️ Сервисы" ;;
     job:*) echo "⏱ Джобы" ;;
-    disk | mem | cert | journal | git_unpushed) echo "🖥 Сервер" ;;
+    disk | mem | psi_mem | psi_io | swap | load | cert | journal | git_unpushed) echo "🖥 Сервер" ;;
     *) echo "🧩 Прочее" ;;
   esac
 }

@@ -28,7 +28,7 @@ if [ "${1:-}" = "--alert-only" ]; then
 fi
 install -d -m 750 -g monitoring /opt/monitoring/checks.d
 install -m 750 -g monitoring "$HERE/check.sh" "$HERE/summary.sh" "$HERE/openrouter.sh" "$HERE/envread.sh" "$HERE/jobs.sh" \
-  "$HERE/agenthost.sh" "$HERE/statesink.sh" "$HERE/netprobe.sh" "$HERE/ec2idle.sh" "$HERE/tgpoll.sh" "$HERE/feeds.sh" \
+  "$HERE/agenthost.sh" "$HERE/statesink.sh" "$HERE/netprobe.sh" "$HERE/ec2idle.sh" "$HERE/tgpoll.sh" "$HERE/feeds.sh" "$HERE/pressure.sh" \
   "$HERE/alert.sh" /opt/monitoring/
 if [ "${1:-}" = "--lite" ]; then
   # Без Postgres: нет учёта задач (runjob, job_schedule). Такт 7 минут: остановленный юнит виден быстрее 620 с

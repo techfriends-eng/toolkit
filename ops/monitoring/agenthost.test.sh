@@ -96,6 +96,17 @@ AGENT_TASKS_CHECKOUTS="$tmp/fresh $tmp/wt" agenthost_check
 reset
 AGENT_TASKS_CHECKOUTS="$tmp/fresh $tmp/stale $tmp/never" agenthost_check
 [ "${SEV[agent:tasks_fresh]}" = warn ] && [[ ${VAL[agent:tasks_fresh]} == *"stale:300м never:нет" ]] && ok "устаревший и без fetch" || bad "свежесть warn" "${VAL[agent:tasks_fresh]:-}"
+# Голый клон очереди: FETCH_HEAD лежит в самом каталоге.
+mkdir -p "$tmp/bare.git/objects" "$tmp/barestale.git/objects"
+echo "ref: refs/heads/main" | tee "$tmp/bare.git/HEAD" >"$tmp/barestale.git/HEAD"
+touch "$tmp/bare.git/FETCH_HEAD"
+touch -d "@$((AGENTHOST_NOW - 18000))" "$tmp/barestale.git/FETCH_HEAD"
+reset
+AGENT_TASKS_CHECKOUTS="$tmp/bare.git" agenthost_check
+[ "${SEV[agent:tasks_fresh]}" = ok ] && ok "голый клон свежий" || bad "голый клон ok" "${VAL[agent:tasks_fresh]:-}"
+reset
+AGENT_TASKS_CHECKOUTS="$tmp/bare.git $tmp/barestale.git" agenthost_check
+[ "${SEV[agent:tasks_fresh]}" = warn ] && [[ ${VAL[agent:tasks_fresh]} == *"barestale.git:300м" ]] && ok "голый клон устарел" || bad "голый клон warn" "${VAL[agent:tasks_fresh]:-}"
 reset
 AGENT_TASKS_MAX_AGE_MIN=600 AGENT_TASKS_CHECKOUTS="$tmp/stale" agenthost_check
 [ "${SEV[agent:tasks_fresh]}" = ok ] && ok "свой порог свежести" || bad "порог" "${VAL[agent:tasks_fresh]:-}"
