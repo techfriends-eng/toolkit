@@ -173,6 +173,8 @@ ec2idle_describe() {
   esac
 }
 ec2idle_busy() { [ "$1" = busy ]; }
+export EC2_IDLE_STATE_DIR
+EC2_IDLE_STATE_DIR=$(mktemp -d)
 reset
 EC2_IDLE_WATCH="st=i-stopped@r
  fresh=i-fresh@r old=i-old@r busy=i-busy@r idle=i-idle@r err=i-err@r none=i-none@r nodate=i-nodate@r my-host=i-old@eu-north-1 битая=i-old noat=i-old"
@@ -210,6 +212,43 @@ EC2_IDLE_HARD_MAX_MIN=мусор
 ec2idle_check
 is "ec2: нечисловой потолок выключен" ec2:busy ok
 unset EC2_IDLE_HARD_MAX_MIN
+# Отсрочка после занятости: «занят» → «свободен» в пределах EC2_IDLE_GRACE_MIN не warn (мигание 22.12).
+rm -rf "$EC2_IDLE_STATE_DIR"
+reset
+EC2_IDLE_WATCH="flap=i-busy@r"
+EC2_IDLE_BUSY_CMD_FLAP=busy
+ec2idle_check
+is "ec2: занят — ok" ec2:flap ok
+[ -f "$EC2_IDLE_STATE_DIR/flap" ] && ok "ec2: отметка занятости записана" || bad "ec2: отметка занятости записана" "нет файла"
+EC2_IDLE_BUSY_CMD_FLAP=idle
+EC2IDLE_NOW=$((EC2IDLE_NOW + 30 * 60))
+reset
+ec2idle_check
+is "ec2: свободен 30 мин после занятости — ещё ok" ec2:flap ok
+[[ ${VAL[ec2:flap]} == *"был занят 30 мин назад"* ]] && ok "ec2: отсрочка в тексте" || bad "ec2: отсрочка в тексте" "${VAL[ec2:flap]}"
+EC2IDLE_NOW=$((EC2IDLE_NOW + 15 * 60))
+reset
+ec2idle_check
+is "ec2: свободен 45 мин — warn" ec2:flap warn
+reset
+EC2_IDLE_GRACE_MIN=0
+EC2IDLE_NOW=$((EC2IDLE_NOW - 40 * 60))
+ec2idle_check
+is "ec2: отсрочка 0 — warn сразу" ec2:flap warn
+unset EC2_IDLE_GRACE_MIN
+# Сухой прогон отметку не пишет и не стирает; выключенный инстанс отметку снимает.
+rm -rf "$EC2_IDLE_STATE_DIR"
+reset
+EC2_IDLE_BUSY_CMD_FLAP=busy
+CHECK_DRY=1 ec2idle_check
+[ ! -e "$EC2_IDLE_STATE_DIR/flap" ] && ok "ec2: CHECK_DRY отметку не пишет" || bad "ec2: CHECK_DRY отметку не пишет" "файл есть"
+ec2idle_check
+EC2_IDLE_WATCH="flap=i-stopped@r"
+reset
+ec2idle_check
+[ ! -e "$EC2_IDLE_STATE_DIR/flap" ] && ok "ec2: выключен — отметка снята" || bad "ec2: выключен — отметка снята" "файл есть"
+rm -rf "$EC2_IDLE_STATE_DIR"
+EC2IDLE_NOW=$(date -d '2026-12-18T12:00:00Z' +%s)
 # Настоящий ec2idle_describe с подставным aws: только describe-instances, файл ключа — через окружение.
 cat >"$tmp/bin/aws" <<AWS
 #!/usr/bin/env bash
