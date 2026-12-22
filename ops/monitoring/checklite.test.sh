@@ -58,6 +58,11 @@ seq -f 'строка %g' 25 >"$tmp/state/unsent"
 run >/dev/null
 grep -q 'ещё строк: 5,' "$tmp/sent" && grep -q '^строка 6$' "$tmp/sent" && ! grep -q '^строка 5$' "$tmp/sent" && ok "длинный остаток: пропуск назван" || bad "длинный остаток" "$(cat "$tmp/sent")"
 
+rm -f "$tmp/sent"
+for i in $(seq 10); do printf 'запись %s %s\n' "$i" "$(printf 'x%.0s' $(seq 500))"; done >"$tmp/state/unsent"
+run >/dev/null
+grep -q 'ещё строк: 7,' "$tmp/sent" && grep -q '^запись 10 ' "$tmp/sent" && ! grep -q '^запись 7 ' "$tmp/sent" && ok "длинные строки: новые на месте, пропуск назван" || bad "длинные строки" "$(cut -c1-60 "$tmp/sent")"
+
 # Зависший сбор нагрузки (sadf, удалённый хост) тревогу не задерживает: он идёт после неё.
 rm -rf "$tmp/state" "$tmp/sent"
 mkdir -p "$tmp/hang" "$tmp/sa"

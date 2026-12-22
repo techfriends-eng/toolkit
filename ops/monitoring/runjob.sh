@@ -54,7 +54,7 @@ should_alert() {
   [ "$CODE" -eq 0 ] && return 1
   local recent
   # Прогон с недоставленной тревогой не считается: иначе он глушил бы следующие. Через to_jsonb, потому что
-  # колонка alert_failed появляется при первом отказе доставки.
+  # колонки alert_failed может ещё не быть (ставит job_schedule.sql).
   recent=$(sudo -u postgres psql -qtAX -d "$DB" -c \
     "select count(*) from job_runs j
       where job = '${NAME//\'/}' and exit_code <> 0

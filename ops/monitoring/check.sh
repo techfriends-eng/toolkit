@@ -336,12 +336,13 @@ if [ "$SUMMARY_MODE" = 1 ]; then
 else
   # Недоставленное ждёт в файле, а не в state: откат уровня в state надзор принял бы за новую смену.
   UNSENT="$STATE_DIR/unsent"
-  # Режется по строкам: сообщение Telegram ограничено, а пропуск должен быть виден.
-  unsent=$(tail -n 20 "$UNSENT" 2>/dev/null)
-  lines=$(grep -c . "$UNSENT" 2>/dev/null)
-  [ "${lines:-0}" -le 20 ] || unsent="
-(ещё строк: $((lines - 20)), текущие уровни — ${STATE})
-${unsent}"
+  # Последние строки, до 20 и до 1800 байт: сообщение Telegram ограничено, а пропуск должен быть виден.
+  unsent=$(awk -v state="$STATE" 'NF { l[++n] = $0 }
+    END {
+      for (i = n; i > 0 && n - i < 20 && (size += length(l[i]) + 1) <= 1800; i--) out = "\n" l[i] out
+      if (i > 0) out = "\n(ещё строк: " i ", текущие уровни — " state ")" out
+      printf "%s", out
+    }' "$UNSENT" 2>/dev/null)
   if [ -n "$changed$unsent" ]; then
     if "$ALERT_CMD" "" "Состояние ${NAME} изменилось:${changed}${unsent:+
 Раньше, не было доставлено:${unsent}}"; then

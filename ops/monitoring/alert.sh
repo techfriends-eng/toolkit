@@ -50,7 +50,7 @@ case "${ALERT_CHAT_ID:-}" in -*) ;; *) THREAD="" ;; esac
 # Хвост лога режут по байтам (tail -c в runjob.sh): половину буквы Telegram отвергает, как и текст длиннее 4096 знаков.
 CLEAN=$(printf '%s' "$TEXT" | iconv -c -f UTF-8 -t UTF-8 2>/dev/null)
 [ -n "$CLEAN" ] && TEXT=$CLEAN
-TEXT=$(LC_ALL=C.UTF-8; printf '%s' "${TEXT:0:3900}")
+TEXT=$(LC_ALL=C.UTF-8; [ "${#TEXT}" -le 3900 ] && printf '%s' "$TEXT" || printf '%s\n… (обрезано)' "${TEXT:0:3885}")
 
 # Ответ Telegram: BODY — тело, HTTP — код (000 — ответа нет), ERR — ошибка curl.
 # ALERT_PROXY — для хоста, откуда Telegram недоступен напрямую (supan8n в Yandex Cloud ходит через

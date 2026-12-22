@@ -15,3 +15,11 @@ do $$ begin
   comment on column job_schedule.fail_threshold is
     'Провалов подряд до warn по ключу job:<имя> (crit — вдвое больше). null — 3, при interval_min >= 240 — 1';
 end $$;
+
+-- Метка «тревога о прогоне не доставлена» (runjob.sh). Ставится заранее: в момент отказа ALTER может не дождаться
+-- чужой блокировки, и прогон заглушил бы следующую тревогу.
+do $$ begin
+  if to_regclass('job_runs') is not null then
+    alter table job_runs add column if not exists alert_failed boolean;
+  end if;
+end $$;
