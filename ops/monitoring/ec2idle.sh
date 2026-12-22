@@ -13,6 +13,11 @@
 #   EC2_IDLE_HARD_MAX_MIN  потолок непрерывной работы в минутах: включён дольше — warn, даже если команда занятости
 #                    отвечает «занят» (сломанная проверка аренды или ssh держат хост включённым молча).
 #                    Пусто или 0 — потолка нет.
+#   EC2_IDLE_GRACE_MIN  сколько минут после последнего ответа «занят» хост ещё считается занятым (45). Прогоны идут
+#                    с паузами, ssh открывается и закрывается: без отсрочки ключ мигал ok/warn каждый такт
+#                    (22.12 — семь warn за утро при работающем стенде). 0 — без отсрочки.
+#                    Отметка последней занятости — $STATE_DIR/ec2idle/<имя>.busy; CHECK_DRY её не пишет.
+#                    Потолок EC2_IDLE_HARD_MAX_MIN действует и в отсрочке.
 
 # «<состояние> <LaunchTime>» инстанса. Отдельной функцией — чтобы тест подменил её.
 ec2idle_describe() {
@@ -25,9 +30,19 @@ ec2idle_describe() {
 # Занят ли хост. Отдельной функцией — чтобы тест подменил её.
 ec2idle_busy() { timeout 30 bash -c "$1" >/dev/null 2>&1; }
 
+# Минут с последнего ответа «занят» по отметке; отметки нет — пусто.
+ec2idle_last_busy_min() {
+  local t
+  t=$(stat -c %Y "$1" 2>/dev/null) || return 0
+  echo $(((${EC2IDLE_NOW:-$(date +%s)} - t) / 60))
+}
+
 ec2idle_check() {
-  local entry name id region out state launched up max hard var cmd
+  local entry name id region out state launched up max hard var cmd grace dir stamp ago
   local -a entries
+  grace=${EC2_IDLE_GRACE_MIN:-45}
+  [[ $grace =~ ^[0-9]+$ ]] || grace=45
+  dir=${EC2_IDLE_STATE_DIR:-${STATE_DIR:-/var/lib/monitoring}/ec2idle}
   max=${EC2_IDLE_MAX_MIN:-120}
   [[ $max =~ ^[0-9]+$ ]] || max=120
   hard=${EC2_IDLE_HARD_MAX_MIN:-0}
@@ -43,6 +58,7 @@ ec2idle_check() {
     name=${BASH_REMATCH[1]}
     id=${BASH_REMATCH[2]}
     region=${BASH_REMATCH[3]}
+    stamp="$dir/$name.busy" # суффикс: имя «.» или «..» не становится самим каталогом
     state=""
     launched=""
     out=$(ec2idle_describe "$id" "$region") || out=""
@@ -52,6 +68,8 @@ ec2idle_check() {
       continue
     fi
     if [ "$state" != running ]; then
+      # Выключен — отметка занятости прошлого включения больше не действует.
+      [ -n "${CHECK_DRY:-}" ] || rm -f "$stamp" 2>/dev/null
       note "ec2:$name" ok "$state"
       continue
     fi
@@ -71,10 +89,20 @@ ec2idle_check() {
     var=EC2_IDLE_BUSY_CMD_${var//[^A-Z0-9]/_}
     cmd=${!var:-}
     if [ -n "$cmd" ] && ec2idle_busy "$cmd"; then
+      if [ -z "${CHECK_DRY:-}" ] && mkdir -p "$dir" 2>/dev/null; then
+        # Время отметки — «сейчас» проверки (в тестах EC2IDLE_NOW), а не часы файловой системы.
+        touch -d "@${EC2IDLE_NOW:-$(date +%s)}" "$stamp" 2>/dev/null || true
+      fi
       if [ "$hard" -gt 0 ] && [ "$up" -ge "$hard" ]; then
         note "ec2:$name" warn "включён $up мин подряд (потолок $hard), числится занятым" "проверить, что прогон живой, а сторож простоя и аренда работают; выключить вручную, если хост не нужен"
       else
         note "ec2:$name" ok "включён $up мин, занят"
+      fi
+    elif [ -n "$cmd" ] && ago=$(ec2idle_last_busy_min "$stamp") && [ -n "$ago" ] && [ "$ago" -ge 0 ] && [ "$ago" -lt "$grace" ]; then
+      if [ "$hard" -gt 0 ] && [ "$up" -ge "$hard" ]; then
+        note "ec2:$name" warn "включён $up мин подряд (потолок $hard), был занят $ago мин назад" "проверить, что прогон живой, а сторож простоя и аренда работают; выключить вручную, если хост не нужен"
+      else
+        note "ec2:$name" ok "включён $up мин, был занят $ago мин назад"
       fi
     elif [ -n "$cmd" ]; then
       note "ec2:$name" warn "включён $up мин без прогона и ssh — сторож простоя не сработал" "проверить хост и выключить вручную, если он не нужен"
