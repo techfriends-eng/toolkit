@@ -340,11 +340,11 @@ fi
 # --- внешний свидетель -------------------------------------------------------
 # Молчание пинга дольше периода значит, что лёг весь хост и первые два слоя сообщить не могут.
 if [ -n "${HC_PING_URL:-}" ]; then
-  if [ "$worst" = crit ]; then
-    curl -fsS -m 10 --retry 2 "${HC_PING_URL}/fail" >/dev/null 2>&1 || true
-  else
-    curl -fsS -m 10 --retry 2 "$HC_PING_URL" >/dev/null 2>&1 || true
-  fi
+  hc_url=$HC_PING_URL
+  [ "$worst" != crit ] || hc_url="${HC_PING_URL}/fail"
+  # Адрес чека в журнал не пишется: по нему можно слать чужие пинги.
+  curl -fsS -m 10 --retry 2 "$hc_url" >/dev/null 2>&1 ||
+    logger -t monitoring "${NAME}: внешний свидетель не принял пинг (curl $?), проверьте HC_PING_URL"
 fi
 
 echo "worst=$worst disk=${disk}% mem=${mem}MB ingest=${ingest_age_h:-?}h cert=${left:-?}d console=${code:-?} errs=$errs"
