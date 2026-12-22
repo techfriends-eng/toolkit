@@ -42,9 +42,12 @@ on conflict (host, key) do update set level = excluded.level, seen_at = excluded
 SQL
 }
 
-# Отдать SQL приёмнику. Не дольше 30 с: зависший ssh не должен держать проверку до следующего такта.
+# Отдать SQL приёмнику. $3 — необязательный SQL следом (нагрузка по часам, hostload.sh): второй вход по ssh не нужен,
+# а состояние к его началу уже записано (команды идут отдельными транзакциями). Не дольше 30 с: зависший ssh не должен держать проверку до следующего такта.
 state_sink_push() {
   local sql
   sql=$(state_sink_sql "$1" "$2") || return $?
+  sql="$sql${3:+
+$3}"
   timeout "${MONITORING_STATE_SINK_TIMEOUT:-30}" bash -c "$MONITORING_STATE_SINK" <<<"$sql" >/dev/null
 }

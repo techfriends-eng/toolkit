@@ -26,6 +26,7 @@
 #                        проверки хоста агентов, см. agenthost.sh
 #   PORT_PROBES, PG_PROBES, MCP_PROBES — пробы соседних хостов и MCP-шлюзов, см. netprobe.sh
 #   EC2_IDLE_WATCH — забытый включённым инстанс EC2, см. ec2idle.sh
+#   HOSTLOAD_OFF, HOSTLOAD_REMOTE — нагрузка по часам для графика (health.host_load), см. hostload.sh
 #   PSI_MEM_*, PSI_IO_*, SWAP_*, LOAD_*, PRESSURE_OFF — перегрузка хоста, см. pressure.sh
 #   TG_POLLERS — Telegram-поллеры, см. tgpoll.sh;  FEEDS_DB — доля упавших лент, см. feeds.sh
 set -uo pipefail
@@ -314,13 +315,19 @@ insert into host_checks (worst, disk_pct, mem_avail_mb, ingest_age_h, cert_days_
 values ('$worst', $disk, $mem, ${ingest_age_h:-null}, ${left:-null}, '${code}', $errs);
 SQL
 
+# --- нагрузка по часам --------------------------------------------------------
+# Файл $STATE_DIR/hostload; тревог не даёт, сбой проверкам не мешает.
+# shellcheck source=/dev/null  # рядом с check.sh
+. "$(dirname "$0")/hostload.sh"
+hostload_check
+
 # --- состояние в health.check_state (MON-08) ----------------------------------
 # На auto08 это делает надзор (overseer health); хост без надзора отдаёт SQL своей команде-приёмнику.
 if [ -n "${MONITORING_STATE_SINK:-}" ]; then
   # shellcheck source=/dev/null  # рядом с check.sh
   . "$(dirname "$0")/statesink.sh"
-  if ! sink_err=$(state_sink_push "${MONITORING_HOST:-$NAME}" "$STATE" 2>&1); then
-    logger -t monitoring "${NAME}: состояние не выгружено в health.check_state: ${sink_err:0:300}"
+  if ! sink_err=$(state_sink_push "${MONITORING_HOST:-$NAME}" "$STATE" "$(hostload_sql "$STATE_DIR/hostload")" 2>&1); then
+    logger -t monitoring "${NAME}: состояние или нагрузка не выгружены в health.check_state, host_load: ${sink_err:0:300}"
   fi
 fi
 
