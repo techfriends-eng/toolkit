@@ -53,6 +53,11 @@ rm -f "$tmp/sent"
 run >/dev/null
 [ ! -e "$tmp/sent" ] && ok "после доставки повтора нет" || bad "лишний повтор" "$(cat "$tmp/sent")"
 
+rm -f "$tmp/sent"
+seq -f 'строка %g' 25 >"$tmp/state/unsent"
+run >/dev/null
+grep -q 'ещё строк: 5,' "$tmp/sent" && grep -q '^строка 6$' "$tmp/sent" && ! grep -q '^строка 5$' "$tmp/sent" && ok "длинный остаток: пропуск назван" || bad "длинный остаток" "$(cat "$tmp/sent")"
+
 # Зависший сбор нагрузки (sadf, удалённый хост) тревогу не задерживает: он идёт после неё.
 rm -rf "$tmp/state" "$tmp/sent"
 mkdir -p "$tmp/hang" "$tmp/sa"

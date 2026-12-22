@@ -75,7 +75,12 @@ ${TAIL}
 Повторные тревоги по этой задаче заглушены на ${REPEAT_H} ч." ||
     sudo -u postgres psql -qtAX -d "$DB" >/dev/null 2>&1 <<SQL
 set client_min_messages = warning;
-alter table job_runs add column if not exists alert_failed boolean;
+set lock_timeout = '5s';
+do \$\$ begin
+  if not exists (select 1 from pg_attribute where attrelid = 'job_runs'::regclass and attname = 'alert_failed') then
+    alter table job_runs add column alert_failed boolean;
+  end if;
+end \$\$;
 update job_runs set alert_failed = true
  where id = (select max(id) from job_runs where job = '${NAME//\'/}' and started_at = to_timestamp($START));
 SQL
