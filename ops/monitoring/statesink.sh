@@ -10,7 +10,8 @@
 #                           sudo -u ubuntu ssh supan8n 'docker exec -i supabase-db psql -qX -v ON_ERROR_STOP=1 -U postgres -d postgres'
 #
 # Семантика та же, что у надзора (bds-overseer src/lib/health/store.ts): состояние и смены считаются в пределах
-# хоста; новая проверка в check_events не попадает; ключи, которых в state больше нет, не удаляются.
+# хоста; новая проверка в норме в check_events не попадает, новая проверка сразу не в норме попадает с пустым
+# prev (0.24.1: иначе тревоги по ней нет вовсе); ключи, которых в state больше нет, не удаляются.
 
 # SQL одной командой: смены уровня в check_events и upsert в check_state. $1 — host, $2 — state-файл.
 # Строки не вида «ключ=ok|warn|crit» и ключи с символами вне [A-Za-z0-9_.:@/-] пропускаются: значения идут в SQL текстом.
@@ -32,8 +33,8 @@ with cur (key, level) as (values $rows),
 ev as (
   insert into health.check_events (host, key, prev, level)
   select '$host', c.key, p.level, c.level
-    from cur c join health.check_state p on p.host = '$host' and p.key = c.key
-   where p.level <> c.level
+    from cur c left join health.check_state p on p.host = '$host' and p.key = c.key
+   where (p.key is null and c.level <> 'ok') or p.level <> c.level
 )
 insert into health.check_state (host, key, level, seen_at)
 select '$host', key, level, now() from cur

@@ -30,6 +30,7 @@ sql=$(state_sink_sql wsa100 "$tmp/state")
 [[ $sql == *"values ('agent:orphaned', 'warn'), ('disk', 'ok'), ('unit:mcp-wsa-ro', 'crit')),"* ]] && ok "строки state в values, мусор отброшен" || bad "values" "$sql"
 [[ $sql != *drop* && $sql != *unknown* && $sql != *"bad'key"* ]] && ok "кавычки и чужие уровни не попадают в SQL" || bad "экранирование" "$sql"
 [[ $sql == *"on p.host = 'wsa100' and p.key = c.key"* && $sql == *"on conflict (host, key)"* ]] && ok "смены и upsert в пределах хоста" || bad "host" "$sql"
+[[ $sql == *"left join health.check_state p"* && $sql == *"(p.key is null and c.level <> 'ok') or p.level <> c.level"* ]] && ok "новый ключ не в норме — смена с пустым prev" || bad "новый ключ" "$sql"
 
 state_sink_sql "ws'a" "$tmp/state" >/dev/null 2>&1
 rc=$?
