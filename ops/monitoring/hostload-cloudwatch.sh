@@ -15,7 +15,11 @@ iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 out=$(timeout -k 2 20 aws cloudwatch get-metric-statistics --region "$region" --namespace AWS/EC2 \
   --metric-name CPUUtilization --dimensions "Name=InstanceId,Value=$id" --start-time "$(iso "$since")" \
   --end-time "$(iso "$now")" --period 3600 --statistics Average Maximum SampleCount --output text \
-  --query 'Datapoints[].[Timestamp,Average,Maximum,SampleCount]' </dev/null) || exit 1
+  --query 'Datapoints[].[Timestamp,Average,Maximum,SampleCount]' </dev/null) || {
+  # stderr сборщик глушит: без строки отказ AWS не отличить от выключенного стенда.
+  logger -t monitoring "hostload-cloudwatch: $id — ошибка AWS CLI (вход, право GetMetricStatistics, id)" 2>/dev/null
+  exit 1
+}
 
 while read -r t avg max n; do
   [ -n "$n" ] || continue # пустой ответ: строка None или ничего

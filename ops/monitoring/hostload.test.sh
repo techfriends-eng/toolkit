@@ -81,6 +81,7 @@ echo None >"$tmp/cw"
 [ -z "$(bash "$HERE/hostload-cloudwatch.sh" eu-north-1 i-1)" ] && ok "CloudWatch: пусто" || bad "CloudWatch пусто" "есть строки"
 printf '#!/usr/bin/env bash\nexit 254\n' >"$tmp/bin/aws"
 bash "$HERE/hostload-cloudwatch.sh" eu-north-1 i-1 && bad "CloudWatch отказ" "код 0" || ok "CloudWatch: отказ — ненулевой код"
+grep -q 'ошибка AWS CLI' "$tmp/log" && ok "CloudWatch: отказ виден в журнале" || bad "CloudWatch журнал" "$(cat "$tmp/log")"
 
 sql=$(hostload_sql "$f")
 [[ $sql == *"('wsa100', to_timestamp($H), 40.0, 60.0, 20.0, 70.0, 12.0, 2)"* && $sql == *", null, null, 1)"* && $sql == *"on conflict (host, hour)"* ]] && ok "SQL" || bad "SQL" "$sql"
