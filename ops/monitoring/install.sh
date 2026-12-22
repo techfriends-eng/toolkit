@@ -30,6 +30,8 @@ install -d -m 750 -g monitoring /opt/monitoring/checks.d
 install -m 750 -g monitoring "$HERE/check.sh" "$HERE/summary.sh" "$HERE/openrouter.sh" "$HERE/envread.sh" "$HERE/jobs.sh" \
   "$HERE/agenthost.sh" "$HERE/statesink.sh" "$HERE/netprobe.sh" "$HERE/ec2idle.sh" "$HERE/tgpoll.sh" "$HERE/feeds.sh" "$HERE/pressure.sh" "$HERE/hostload.sh" \
   "$HERE/alert.sh" /opt/monitoring/
+# Запускается через sudo -u от пользователя с профилем AWS, он не в группе monitoring; секретов в файле нет.
+install -m 755 "$HERE/hostload-cloudwatch.sh" /opt/monitoring/
 if [ "${1:-}" = "--lite" ]; then
   # Без Postgres: нет учёта задач (runjob, job_schedule). Такт 7 минут: остановленный юнит виден быстрее 620 с
   # (приёмка MON-08), и такт не совпадает с 15-минутными тактами auto08.

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [0.26.0] — 2026-12-22
+
+### Добавлено
+- `ops/monitoring/hostload-cloudwatch.sh`: нагрузка сервера AWS по часам из CloudWatch для `HOSTLOAD_REMOTE` (progon
+  бывает выключен, ssh к нему держал бы сторожа простоя). Ожидания диска в CloudWatch нет, колонка `iowait` в базу
+  уходит пустой: сначала схема bds-overseer 0.29.1 (`iowait` может быть null), потом строка в `/etc/monitoring.env`.
+
 ## [0.25.0] — 2026-12-22
 
 ### Добавлено

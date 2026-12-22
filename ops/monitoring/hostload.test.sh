@@ -68,6 +68,20 @@ f=$tmp/state/hostload
 [ "$(wc -l <"$tmp/calls")" = 2 ] && ok "удалённый хост — раз в час" || bad "раз в час" "$(cat "$tmp/calls")"
 grep -q 'не разобрана' "$tmp/log" && ok "неразобранная запись видна в журнале" || bad "журнал" "$(cat "$tmp/log" 2>/dev/null)"
 
+# CloudWatch: порядок строк любой, дробные значения округляются, ожидание диска и память пустые.
+printf '#!/usr/bin/env bash\necho "$*" >"%s/aws"\ncat "%s/cw"\n' "$tmp" "$tmp" >"$tmp/bin/aws"
+chmod +x "$tmp/bin/aws"
+printf '2026-12-22T10:00:00+00:00\t12.345\t99.96\t6.0\n2026-12-22T09:00:00+00:00\t0.04\t1e-02\t12.0\n' >"$tmp/cw"
+got=$(echo "лишний ввод" | bash "$HERE/hostload-cloudwatch.sh" eu-north-1 i-1 | hostload_rows progon)
+want=$(printf 'progon\t%s\t0.0\t0.0\t\t\t\t12\nprogon\t%s\t12.3\t100.0\t\t\t\t6' $((H - 3600)) "$H")
+[ "$got" = "$want" ] && grep -q 'start-time 2026-12-21T10:00:00Z' "$tmp/aws" && ok "CloudWatch: часы" || bad "CloudWatch" "$got $(cat "$tmp/aws")"
+echo "$got" >"$tmp/cwrows"
+[[ $(hostload_sql "$tmp/cwrows") == *"12.3, 100.0, null, null, null, 6)"* ]] && ok "SQL без ожидания диска" || bad "SQL CloudWatch" "$(hostload_sql "$tmp/cwrows")"
+echo None >"$tmp/cw"
+[ -z "$(bash "$HERE/hostload-cloudwatch.sh" eu-north-1 i-1)" ] && ok "CloudWatch: пусто" || bad "CloudWatch пусто" "есть строки"
+printf '#!/usr/bin/env bash\nexit 254\n' >"$tmp/bin/aws"
+bash "$HERE/hostload-cloudwatch.sh" eu-north-1 i-1 && bad "CloudWatch отказ" "код 0" || ok "CloudWatch: отказ — ненулевой код"
+
 sql=$(hostload_sql "$f")
 [[ $sql == *"('wsa100', to_timestamp($H), 40.0, 60.0, 20.0, 70.0, 12.0, 2)"* && $sql == *", null, null, 1)"* && $sql == *"on conflict (host, hour)"* ]] && ok "SQL" || bad "SQL" "$sql"
 : >"$f"
