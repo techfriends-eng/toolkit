@@ -9,6 +9,7 @@
 #   HOSTLOAD_OFF=1    выключить
 #   HOSTLOAD_REMOTE   хосты без своего check.sh, записи через «;»: <имя>=<команда, запускающая bash -s на хосте>, например
 #                     supan8n=sudo -n -u ubuntu ssh -o BatchMode=yes -o ConnectTimeout=5 supan8n bash -s
+#                     Сервер AWS, который бывает выключен, — hostload-cloudwatch.sh (строка в его шапке).
 #                     Опрашиваются раз в час; недоступный хост — не ошибка (стенд бывает выключен), часы доберутся позже.
 #
 # Итог — строки TSV: host, начало часа (epoch, UTC), cpu %, максимум cpu %, ожидание диска %, память %, подкачка %,
@@ -62,7 +63,7 @@ hostload_rows() { # имя хоста; строки collect на stdin
   local line num='[0-9]{1,3}(\.[0-9])?'
   [[ $1 =~ ^[A-Za-z0-9_.-]+$ ]] || return 2
   while IFS= read -r line; do
-    [[ $line =~ ^[0-9]{10}$'\t'$num$'\t'$num$'\t'$num$'\t'($num)?$'\t'($num)?$'\t'[0-9]{1,5}$ ]] && printf '%s\t%s\n' "$1" "$line"
+    [[ $line =~ ^[0-9]{10}$'\t'$num$'\t'$num$'\t'($num)?$'\t'($num)?$'\t'($num)?$'\t'[0-9]{1,5}$ ]] && printf '%s\t%s\n' "$1" "$line"
   done
   return 0
 }
@@ -118,10 +119,10 @@ hostload_sql() { # файл hostload
   [ -s "$1" ] || return 1
   rows=$(awk -F'\t' '
     function v(x) { return x == "" ? "null" : x }
-    { printf "%s(\047%s\047, to_timestamp(%s), %s, %s, %s, %s, %s, %s)", (NR > 1 ? ",\n" : ""), $1, $2, $3, $4, $5, v($6), v($7), $8 }' "$1")
+    { printf "%s(\047%s\047, to_timestamp(%s), %s, %s, %s, %s, %s, %s)", (NR > 1 ? ",\n" : ""), $1, $2, $3, $4, v($5), v($6), v($7), $8 }' "$1")
   cat <<SQL
 insert into health.host_load as t (host, hour, cpu, cpu_max, iowait, mem, swap, samples)
-select host, hour, cpu, cpu_max, iowait, mem::real, swap::real, samples from (values
+select host, hour, cpu, cpu_max, iowait::real, mem::real, swap::real, samples from (values
 $rows
 ) v (host, hour, cpu, cpu_max, iowait, mem, swap, samples)
 on conflict (host, hour) do update set cpu = excluded.cpu, cpu_max = excluded.cpu_max, iowait = excluded.iowait,
