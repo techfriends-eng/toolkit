@@ -1,0 +1,10 @@
+[Unit]
+Description=Очистка диска раз в неделю
+
+[Timer]
+# Воскресенье, вне перезагрузки базы (01:45–02:20 UTC) и утренних проверок.
+OnCalendar=Sun *-*-* 03:10:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target

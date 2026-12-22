@@ -1,0 +1,11 @@
+[Unit]
+Description=Очистка восстановимого на диске (disk-clean)
+OnFailure=alert@%n.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/disk-clean.env
+ExecStart=/usr/local/sbin/disk-clean --apply
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=30min
