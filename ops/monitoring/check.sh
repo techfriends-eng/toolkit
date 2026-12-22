@@ -26,6 +26,7 @@
 #                        проверки хоста агентов, см. agenthost.sh
 #   PORT_PROBES, PG_PROBES, MCP_PROBES — пробы соседних хостов и MCP-шлюзов, см. netprobe.sh
 #   EC2_IDLE_WATCH — забытый включённым инстанс EC2, см. ec2idle.sh
+#   PSI_MEM_*, PSI_IO_*, SWAP_*, LOAD_*, PRESSURE_OFF — перегрузка хоста, см. pressure.sh
 #   TG_POLLERS — Telegram-поллеры, см. tgpoll.sh;  FEEDS_DB — доля упавших лент, см. feeds.sh
 set -uo pipefail
 # MONITORING_ENV_FILE="" (пусто) отключает чтение env хоста — для тестов; без двоеточия, чтобы пустое значение работало.
@@ -92,6 +93,11 @@ note disk "$(grade "$disk" 75 88)" "${disk}%" "du -xh --max-depth=2 / | sort -h 
 # --- память ------------------------------------------------------------------
 mem=$(free -m | awk '/^Mem:/{print $7}')
 note mem "$(grade_low "$mem" 300 120)" "${mem} МБ доступно" "ps aux --sort=-%mem | head"
+
+# --- перегрузка: давление памяти и диска, подкачка, нагрузка ------------------
+# shellcheck source=/dev/null  # рядом с check.sh
+. "$(dirname "$0")/pressure.sh"
+pressure_check
 
 NO_DB=${MONITORING_NO_DB:-}
 if [ -z "$NO_DB" ]; then

@@ -36,12 +36,15 @@ agenthost_age_min() {
 }
 
 # Каталог git, где лежит FETCH_HEAD. Без вызова git: root получил бы отказ «dubious ownership» в чужом дереве.
-# В worktree .git — файл «gitdir: …», и FETCH_HEAD у него свой, в этом каталоге.
+# В worktree .git — файл «gitdir: …», и FETCH_HEAD у него свой, в этом каталоге. У голого клона .git нет вовсе.
 agenthost_gitdir() {
   local g
   if [ -f "$1/.git" ]; then
     g=$(sed -n 's/^gitdir: //p' "$1/.git" | head -1)
     case "$g" in /*) echo "$g" ;; *) echo "$1/$g" ;; esac
+  elif [ ! -e "$1/.git" ] && [ -f "$1/HEAD" ] && [ -d "$1/objects" ]; then
+    # Голый клон (очередь агентов с AGENT_OS_USERS держит ~/.agent-queue/git/<репо>.git): FETCH_HEAD в самом каталоге.
+    echo "$1"
   else
     echo "$1/.git"
   fi
