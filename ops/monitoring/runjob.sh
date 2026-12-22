@@ -53,9 +53,12 @@ REPEAT_H="${ALERT_REPEAT_HOURS:-6}"
 should_alert() {
   [ "$CODE" -eq 0 ] && return 1
   local recent
+  # Прогон с недоставленной тревогой не считается: иначе он глушил бы следующие. Через to_jsonb, потому что
+  # колонка alert_failed появляется при первом отказе доставки.
   recent=$(sudo -u postgres psql -qtAX -d "$DB" -c \
-    "select count(*) from job_runs
+    "select count(*) from job_runs j
       where job = '${NAME//\'/}' and exit_code <> 0
+        and to_jsonb(j) ->> 'alert_failed' is distinct from 'true'
         and finished_at > now() - interval '${REPEAT_H} hours'" 2>/dev/null | tr -d ' ')
   # только что записанный прогон уже в таблице, поэтому порог не 0, а 1
   [ "${recent:-1}" -le 1 ]
@@ -63,13 +66,24 @@ should_alert() {
 
 if should_alert; then
   TAIL=$(tail -c 1200 "$TMP")
-  /opt/monitoring/alert.sh "" "🔴 Задача ${NAME} упала (код ${CODE}, ${DUR} с)
+  "${MONITORING_ALERT_CMD:-/opt/monitoring/alert.sh}" "" "🔴 Задача ${NAME} упала (код ${CODE}, ${DUR} с)
 хост: ${MONITOR_NAME:-$(hostname)}
 
 ${TAIL}
 
 Разбор: sudo -u postgres psql -d ${DB} -c \"select * from job_runs where job='${NAME}' order by id desc limit 5\"
-Повторные тревоги по этой задаче заглушены на ${REPEAT_H} ч."
+Повторные тревоги по этой задаче заглушены на ${REPEAT_H} ч." ||
+    sudo -u postgres psql -qtAX -d "$DB" >/dev/null 2>&1 <<SQL
+set client_min_messages = warning;
+set lock_timeout = '5s';
+do \$\$ begin
+  if not exists (select 1 from pg_attribute where attrelid = 'job_runs'::regclass and attname = 'alert_failed') then
+    alter table job_runs add column alert_failed boolean;
+  end if;
+end \$\$;
+update job_runs set alert_failed = true
+ where id = (select max(id) from job_runs where job = '${NAME//\'/}' and started_at = to_timestamp($START));
+SQL
 fi
 
 exit "$CODE"

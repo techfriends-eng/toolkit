@@ -333,18 +333,33 @@ fi
 if [ "$SUMMARY_MODE" = 1 ]; then
   body=$(render_summary)
   "$ALERT_CMD" "" "$body"
-elif [ -n "$changed" ]; then
-  "$ALERT_CMD" "" "Состояние ${NAME} изменилось:${changed}"
+else
+  # Недоставленное ждёт в файле, а не в state: откат уровня в state надзор принял бы за новую смену.
+  UNSENT="$STATE_DIR/unsent"
+  # Режется по строкам: сообщение Telegram ограничено, а пропуск должен быть виден.
+  unsent=$(tail -n 20 "$UNSENT" 2>/dev/null)
+  lines=$(grep -c . "$UNSENT" 2>/dev/null)
+  [ "${lines:-0}" -le 20 ] || unsent="
+(ещё строк: $((lines - 20)), текущие уровни — ${STATE})
+${unsent}"
+  if [ -n "$changed$unsent" ]; then
+    if "$ALERT_CMD" "" "Состояние ${NAME} изменилось:${changed}${unsent:+
+Раньше, не было доставлено:${unsent}}"; then
+      rm -f "$UNSENT"
+    elif [ -n "$changed" ]; then
+      printf '\n[%s]%s' "$(date '+%d.%m %H:%M')" "$changed" >>"$UNSENT"
+    fi
+  fi
 fi
 
 # --- внешний свидетель -------------------------------------------------------
 # Молчание пинга дольше периода значит, что лёг весь хост и первые два слоя сообщить не могут.
 if [ -n "${HC_PING_URL:-}" ]; then
-  if [ "$worst" = crit ]; then
-    curl -fsS -m 10 --retry 2 "${HC_PING_URL}/fail" >/dev/null 2>&1 || true
-  else
-    curl -fsS -m 10 --retry 2 "$HC_PING_URL" >/dev/null 2>&1 || true
-  fi
+  hc_url=$HC_PING_URL
+  [ "$worst" != crit ] || hc_url="${HC_PING_URL}/fail"
+  # Адрес чека в журнал не пишется: по нему можно слать чужие пинги.
+  curl -fsS -m 10 --retry 2 "$hc_url" >/dev/null 2>&1 ||
+    logger -t monitoring "${NAME}: внешний свидетель не принял пинг (curl $?), проверьте HC_PING_URL"
 fi
 
 echo "worst=$worst disk=${disk}% mem=${mem}MB ingest=${ingest_age_h:-?}h cert=${left:-?}d console=${code:-?} errs=$errs"

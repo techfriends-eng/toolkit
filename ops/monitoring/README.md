@@ -15,7 +15,7 @@
 
 | Файл | Назначение |
 |---|---|
-| `alert.sh` | Отправка тревоги в Telegram. Общая для всех слоёв. |
+| `alert.sh` | Отправка тревоги в Telegram. Общая для всех слоёв. Код 1 — Telegram не принял, причина в `journalctl -t monitoring`. |
 | `check.sh` | Общие проверки: юниты (`MONITOR_UNITS`), диск, память, Postgres, задачи по расписанию (`jobs.sh`), сертификат, консоль, незапушенные коммиты (`MONITOR_REPOS`), журнал. Проверки проектов — `checks.d/*.sh`. `CHECK_DRY=1` — только напечатать результаты. |
 | `openrouter.sh` | Баланс OpenRouter (`openrouter_credits`): warn при остатке меньше `OPENROUTER_WARN_USD` ($5), crit — меньше `OPENROUTER_CRIT_USD` ($1). Включается `OPENROUTER_KEY_FILE`. Тесты — `openrouter.test.sh`. |
 | `envread.sh` | Env сервиса читается его пользователем (`env:<пользователь>`, crit): `/etc/<имя>.env` для каждого существующего пользователя `<имя>`. `MONITOR_ENV_FILES` — явный список `пользователь:файл`, `MONITOR_ENV_SKIP` — исключения. Тесты — `envread.test.sh`. |

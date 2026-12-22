@@ -20,7 +20,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - name: bash tests
-        run: bash ops/lib/tg.test.sh && bash ops/pin_lag.test.sh && bash ops/lib/llm_ledger.test.sh && bash ops/monitoring/openrouter.test.sh && bash ops/monitoring/envread.test.sh && bash ops/monitoring/jobs.test.sh && bash ops/monitoring/agenthost.test.sh && bash ops/monitoring/statesink.test.sh && bash ops/monitoring/checklite.test.sh && bash ops/monitoring/probes.test.sh && bash ops/monitoring/pressure.test.sh && bash ops/monitoring/hostload.test.sh && bash ops/diskclean/disk-clean.test.sh
+        run: bash ops/lib/tg.test.sh && bash ops/pin_lag.test.sh && bash ops/lib/llm_ledger.test.sh && bash ops/monitoring/openrouter.test.sh && bash ops/monitoring/envread.test.sh && bash ops/monitoring/jobs.test.sh && bash ops/monitoring/agenthost.test.sh && bash ops/monitoring/statesink.test.sh && bash ops/monitoring/alert.test.sh && bash ops/monitoring/checklite.test.sh && bash ops/monitoring/probes.test.sh && bash ops/monitoring/pressure.test.sh && bash ops/monitoring/hostload.test.sh && bash ops/diskclean/disk-clean.test.sh
       - name: shellcheck
         run: |
           files=$(git ls-files '*.sh' '.githooks/*')
