@@ -8,6 +8,7 @@
 # Настройки (/etc/disk-clean.env, файл необязателен):
 #   DISKCLEAN_JOURNAL_MB   предел журнала, МБ, по умолчанию 100; 0 — не трогать
 #   DISKCLEAN_NPM_MB       кэш npm больше этого очищается целиком, МБ, по умолчанию 150
+#                          пропущен (npm занят или не найден), а кэш втрое больше предела — это отказ с тревогой
 #   DISKCLEAN_NPM_USERS    чьи кэши npm смотреть, через пробел, по умолчанию «ubuntu root»
 # Выход: 0 — всё прошло или пропущено с причиной, 1 — шаг не удался (остальные выполняются), 2 — неверный вызов.
 set -uo pipefail
@@ -35,6 +36,15 @@ have() { command -v "$1" >/dev/null 2>&1; }
 say() { printf '%-8s %s\n' "$1" "$2"; }
 fail() { say "$1" "НЕ УДАЛОСЬ: $2"; rc=1; }
 size_mb() { du -xsm "$1" 2>/dev/null | cut -f1; }
+# Замок apt или snap на пару минут держит чужое обновление: повтор вместо ложной тревоги.
+retry() {
+  local n
+  for n in 1 2 3; do
+    "$@" && return 0
+    [ "$n" = 3 ] || sleep "${DISKCLEAN_RETRY_SLEEP:-60}"
+  done
+  return 1
+}
 free_mb() { df -Pm "$ROOT_MOUNT" | awk 'NR==2 {print $4}'; }
 
 clean_journal() {
@@ -44,25 +54,33 @@ clean_journal() {
   used=$(journalctl --disk-usage 2>/dev/null) || { fail journal "journalctl --disk-usage"; return; }
   say journal "$used Предел ${JOURNAL_MB} МБ, самые старые записи сверх него удаляются"
   [ "$APPLY" = 1 ] || return 0
-  journalctl --quiet --vacuum-size="${JOURNAL_MB}M" || fail journal "vacuum"
+  # Без --rotate активные файлы не считаются архивными и предел не соблюдается.
+  journalctl --quiet --rotate --vacuum-size="${JOURNAL_MB}M" || fail journal "vacuum"
 }
 
 clean_apt() {
   have apt-get || { say apt "нет apt-get, пропуск"; return; }
   say apt "$(size_mb "$APT_DIR") МБ в $APT_DIR"
   [ "$APPLY" = 1 ] || return 0
-  # Занятый замок (идёт установка) — отказ apt-get, чужая работа не страдает.
-  apt-get clean || fail apt "apt-get clean"
+  retry apt-get clean || fail apt "apt-get clean"
+}
+
+# Кэш нужен npm, пока он ставит пакеты. Запущенный через npx сервер живёт сутками и кэш уже не читает,
+# поэтому npx считается занятостью только первый час.
+npm_busy() {
+  ps -eo etimes=,args= | awk '
+    /(^|[ \/])npm(-cli\.js)?( -[^ ]+)* (install|i|ci|add|update|up|rebuild)( |$)/ { busy = 1 }
+    /(^|[ \/])(npm(-cli\.js)?( -[^ ]+)* (exec|x)|npx(-cli\.js)?)( |$)/ && $1 < 3600 { busy = 1 }
+    END { exit !busy }'
+}
+
+# npm_skip <пользователь> <МБ> <причина>: пропуск молчит, пока кэш не вырос втрое против предела.
+npm_skip() {
+  if [ "$2" -gt $((NPM_MB * 3)) ]; then fail npm "$1: $2 МБ, $3"; else say npm "$1: $2 МБ, $3, пропуск"; fi
 }
 
 clean_npm() {
   local u home cache mb
-  have npm || { say npm "нет npm в PATH, пропуск"; return; }
-  # Очистка кэша под идущей установкой её ломает.
-  if pgrep -f '(^|/)(npm|npx)( |$)|npm-cli\.js|npx-cli\.js' >/dev/null 2>&1; then
-    say npm "сейчас работает npm, пропуск до следующего раза"
-    return
-  fi
   for u in $NPM_USERS; do
     home=$(getent passwd "$u" | cut -d: -f6)
     [ -n "$home" ] || { say npm "$u: нет такого пользователя, пропуск"; continue; }
@@ -72,6 +90,9 @@ clean_npm() {
     mb=$(size_mb "$cache")
     [[ $mb =~ ^[0-9]+$ ]] || { fail npm "$u: размер $cache не измерен"; continue; }
     if [ "$mb" -le "$NPM_MB" ]; then say npm "$u: $mb МБ, не больше предела $NPM_MB МБ"; continue; fi
+    have npm || { npm_skip "$u" "$mb" "npm не найден в PATH"; continue; }
+    # Проверка сразу перед удалением: du выше мог идти долго.
+    if npm_busy; then npm_skip "$u" "$mb" "npm сейчас ставит пакеты"; continue; fi
     say npm "$u: $mb МБ в $cache, удаляется целиком"
     [ "$APPLY" = 1 ] || continue
     # Штатной командой и от имени владельца: root по чужому домашнему каталогу ничего не стирает.
@@ -90,7 +111,7 @@ clean_snap() {
     found=1
     say snap "$name, версия $rev, отключена"
     [ "$APPLY" = 1 ] || continue
-    snap remove "$name" --revision="$rev" >/dev/null || fail snap "$name $rev"
+    retry snap remove "$name" --revision="$rev" >/dev/null || fail snap "$name $rev"
   done < <(awk 'NR>1 && $NF ~ /(^|,)disabled(,|$)/ {print $1, $3}' <<<"$list")
   [ "$found" = 1 ] || say snap "отключённых версий нет"
 }

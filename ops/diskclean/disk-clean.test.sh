@@ -21,10 +21,10 @@ stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" >"$tmp/bin/$1"; chmod +x "$tmp/
   stub journalctl 'echo "journalctl $*" >>"$CALLS"; [ "$1" != --disk-usage ] || echo "Archived and active journals take up 340M."'
   stub apt-get 'echo "apt-get $*" >>"$CALLS"; exit "${APT_RC:-0}"'
   stub snap 'if [ "$1" = list ]; then printf "%s\n" "Name Version Rev Tracking Publisher Notes" "core22 1 3129 latest canonical base,disabled" "core22 2 3200 latest canonical base" "snapd 1 28254 latest canonical snapd,disabled"; else echo "snap $*" >>"$CALLS"; fi'
-  stub pgrep 'exit "${PGREP_RC:-1}"'
+  stub ps 'echo "${PS_OUT:-  5 bash}"'
   stub getent '[ "$2" = nobody-x ] || echo "$2:x:1:1::$FAKE_HOME/$2:/bin/sh"'
   stub runuser 'echo "runuser $2" >>"$CALLS"; shift 3; exec "$@"'
-  stub npm 'echo "npm $*" >>"$CALLS"'
+  stub npm 'echo "npm $*" >>"$CALLS"; exit "${NPM_RC:-0}"'
 }
 # Каждому случаю свой каталог: чистить между случаями нечего.
 fresh() {
@@ -38,7 +38,7 @@ fresh() {
   ln -s "$case_dir/victim" "$homes/link/.npm/_cacache"
 }
 run() {
-  env PATH="$tmp/bin:$PATH" CALLS="$calls" FAKE_HOME="$homes" DISKCLEAN_UID=0 DISKCLEAN_NPM_MB=1 \
+  env PATH="$tmp/bin:$PATH" CALLS="$calls" FAKE_HOME="$homes" DISKCLEAN_UID=0 DISKCLEAN_RETRY_SLEEP=0 DISKCLEAN_NPM_MB=1 \
     DISKCLEAN_NPM_USERS="big small link nobody-x" DISKCLEAN_APT_DIR="$tmp/apt" DISKCLEAN_MOUNT="$tmp" "${EXTRA[@]}" \
     bash "$HERE/disk-clean.sh" "$@" 2>&1
 }
@@ -53,22 +53,41 @@ grep -q 'core22, версия 3129' <<<"$out" && ! grep -q 3200 <<<"$out" && ok 
 fresh
 out=$(run --apply); rc=$?
 [ "$rc" = 0 ] && ok "очистка: код 0" || bad "очистка: код 0" "$rc $out"
-grep -qx 'journalctl --quiet --vacuum-size=100M' "$calls" && ok "журнал до 100 МБ" || bad "журнал" "$(cat "$calls")"
+grep -qx 'journalctl --quiet --rotate --vacuum-size=100M' "$calls" && ok "журнал до 100 МБ" || bad "журнал" "$(cat "$calls")"
 grep -qx 'snap remove core22 --revision=3129' "$calls" && grep -qx 'snap remove snapd --revision=28254' "$calls" &&
   [ "$(grep -c '^snap ' "$calls")" = 2 ] && ok "snap: удалены две отключённые версии" || bad "snap" "$(cat "$calls")"
 [ "$(grep '^runuser' "$calls")" = "runuser big" ] &&
   [ "$(grep '^npm' "$calls")" = "npm cache clean --force --cache $homes/big/.npm" ] &&
   ok "npm: только кэш сверх предела, от владельца, ссылка пропущена" || bad "npm" "$(cat "$calls")"
 
+for p in "3 npm ci" "9000 npm install --no-audit" "3 node /usr/bin/npm ci" "3 npm exec some-mcp" "3 node /usr/lib/npm/bin/npx-cli.js x"; do
+  fresh
+  EXTRA=("PS_OUT=  $p")
+  out=$(run --apply); rc=$?
+  [ "$rc" = 0 ] && ! grep -q '^npm' "$calls" && grep -q 'ставит пакеты' <<<"$out" && ok "занят: $p" || bad "занят: $p" "$rc $out"
+done
+for p in "9000 npm exec some-mcp" "9000 npm run dev" "3 bash /home/u/npm-notes.sh"; do
+  fresh
+  EXTRA=("PS_OUT=  $p")
+  run --apply >/dev/null
+  grep -q '^npm cache clean' "$calls" && ok "не занят: $p" || bad "не занят: $p" "$(cat "$calls")"
+done
+
 fresh
-EXTRA=(PGREP_RC=0)
-out=$(run --apply)
-! grep -q '^npm' "$calls" && grep -q 'работает npm' <<<"$out" && ok "npm занят — пропуск" || bad "npm занят" "$out"
+EXTRA=("PS_OUT=  3 npm ci")
+head -c 3000000 /dev/zero >"$homes/big/.npm/_cacache/blob2"
+out=$(run --apply); rc=$?
+[ "$rc" = 1 ] && ! grep -q '^npm' "$calls" && ok "пропуск при кэше втрое больше предела — код 1" || bad "пропуск, кэш втрое" "$rc $out"
+
+fresh
+EXTRA=(NPM_RC=1)
+run --apply >/dev/null; rc=$?
+[ "$rc" = 1 ] && ok "сбой npm cache clean — код 1" || bad "сбой npm" "$rc"
 
 fresh
 EXTRA=(APT_RC=100)
 out=$(run --apply); rc=$?
-[ "$rc" = 1 ] && grep -q '^snap remove' "$calls" && ok "сбой шага: код 1, остальные идут" || bad "сбой шага" "$rc $out"
+[ "$rc" = 1 ] && [ "$(grep -c '^apt-get' "$calls")" = 3 ] && grep -q '^snap remove' "$calls" && ok "сбой шага: три попытки, код 1, остальные идут" || bad "сбой шага" "$rc $out"
 
 fresh
 EXTRA=(DISKCLEAN_JOURNAL_MB=0)

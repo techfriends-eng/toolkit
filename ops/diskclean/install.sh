@@ -19,8 +19,7 @@ if [ "${1:-}" = "--enable" ]; then
   systemctl enable --now disk-clean.timer
   systemctl list-timers disk-clean.timer --no-pager
 else
-  # Те же настройки, что получит юнит.
-  # shellcheck source=/dev/null  # env хоста, в репо его нет
-  if [ -r /etc/disk-clean.env ]; then set -a; . /etc/disk-clean.env; set +a; fi
-  /usr/local/sbin/disk-clean
+  # Через systemd: те же PATH и разбор файла настроек, что у юнита.
+  systemd-run --quiet --wait --pipe --collect -p EnvironmentFile=-/etc/disk-clean.env -p Nice=19 \
+    -p IOSchedulingClass=idle /usr/local/sbin/disk-clean
 fi
