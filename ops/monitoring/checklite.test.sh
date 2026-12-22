@@ -63,6 +63,11 @@ for i in $(seq 10); do printf 'запись %s %s\n' "$i" "$(printf 'x%.0s' $(se
 run >/dev/null
 grep -q 'ещё строк: 7,' "$tmp/sent" && grep -q '^запись 10 ' "$tmp/sent" && ! grep -q '^запись 7 ' "$tmp/sent" && ok "длинные строки: новые на месте, пропуск назван" || bad "длинные строки" "$(cut -c1-60 "$tmp/sent")"
 
+rm -f "$tmp/sent"
+printf 'старая\nновая %s\n' "$(printf 'я%.0s' $(seq 2000))" >"$tmp/state/unsent"
+run >/dev/null
+grep -qa '^новая яя.*(обрезано)' "$tmp/sent" && grep -qa '^старая$' "$tmp/sent" && ok "очень длинная новая строка входит обрезанной" || bad "очень длинная строка" "$(cut -b1-60 "$tmp/sent")"
+
 # Зависший сбор нагрузки (sadf, удалённый хост) тревогу не задерживает: он идёт после неё.
 rm -rf "$tmp/state" "$tmp/sent"
 mkdir -p "$tmp/hang" "$tmp/sa"
