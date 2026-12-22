@@ -13,7 +13,8 @@
 #
 # Итог — строки TSV: host, начало часа (epoch, UTC), cpu %, максимум cpu %, ожидание диска %, память %, подкачка %,
 # число замеров. Нет величины — пусто. Идущий час отдаётся неполным и дополняется следующими тактами.
-# Доставка: хост с MONITORING_STATE_SINK отдаёт SQL вместе с состоянием; на auto08 файл $STATE_DIR/hostload
+# Сбор идёт в самом конце check.sh, после тревог; времени на него — не больше полутора минут.
+# Доставка: хост с MONITORING_STATE_SINK отдаёт SQL вместе с состоянием следующего такта; на auto08 файл $STATE_DIR/hostload
 # читает надзор (bds-overseer health), как и state.
 
 # Часы с момента $1 (epoch). Самодостаточна: на удалённый хост уходит текстом (declare -f), нужны sadf и awk.
@@ -31,8 +32,8 @@ hostload_collect() {
     [ -r "$f" ] || continue
     # Раздел на каждую величину со своей строкой заголовка «# hostname;interval;timestamp;…»: колонки ищутся по
     # имени, их порядок и число зависят от версии sysstat.
-    LC_ALL=C sadf -d -U "$f" -- -u -r -S 2>/dev/null
-  done | awk -F';' -v since="$since" -v now="$now" -v total="${total:-0}" '
+    LC_ALL=C timeout -k 2 15 sadf -d -U "$f" -- -u -r -S 2>/dev/null
+  done | LC_ALL=C awk -F';' -v since="$since" -v now="$now" -v total="${total:-0}" '
     /^#/ { delete c; for (i = 1; i <= NF; i++) { n = $i; sub(/^# */, "", n); c[n] = i }; next }
     /RESTART/ || NF < 5 || !("timestamp" in c) { next }
     {
@@ -68,15 +69,22 @@ hostload_rows() { # имя хоста; строки collect на stdin
 
 # Собрать всё в $STATE_DIR/hostload. Удалённые хосты — раз в час, их последний ответ лежит в hostload.d/<имя>.
 hostload_check() {
-  local now since entry name cmd dir out
+  local now since entry name cmd dir out t0=$SECONDS
   local -a entries
-  [ -z "${HOSTLOAD_OFF:-}" ] || return 0
+  if [ -n "${HOSTLOAD_OFF:-}" ]; then
+    rm -f "$STATE_DIR/hostload" # иначе старые часы уходили бы в базу каждый такт
+    return 0
+  fi
   now=${HOSTLOAD_NOW:-$(date +%s)}
   since=$(((now / 3600 - 24) * 3600))
   dir=$STATE_DIR/hostload.d
   mkdir -p "$dir" || return 0
   : >"$STATE_DIR/hostload.new" || return 0
   hostload_collect "$since" | hostload_rows "${MONITORING_HOST:-$NAME}" >>"$STATE_DIR/hostload.new"
+  if [ ! -s "$STATE_DIR/hostload.new" ] && [ "$(cat "$dir/.empty" 2>/dev/null)" != "$((now / 3600))" ]; then
+    echo "$((now / 3600))" >"$dir/.empty" # не чаще раза в час
+    logger -t monitoring "hostload: замеров sysstat за сутки нет (пакет sysstat, /var/log/sysstat)" 2>/dev/null
+  fi
 
   IFS=';' read -r -a entries <<<"${HOSTLOAD_REMOTE:-}"
   for entry in ${entries[@]+"${entries[@]}"}; do
@@ -89,15 +97,19 @@ hostload_check() {
       continue
     fi
     # Отметка — попытка, а не успех: выключенный стенд не должен добавлять ожидание к каждому такту.
-    if [ "$(cat "$dir/$name.hour" 2>/dev/null)" != "$((now / 3600))" ]; then
+    # Общий предел: после минуты сбора новых хостов в этом такте не опрашиваем.
+    if [ "$(cat "$dir/$name.hour" 2>/dev/null)" != "$((now / 3600))" ] && [ $((SECONDS - t0)) -lt 60 ]; then
       echo "$((now / 3600))" >"$dir/$name.hour"
-      out=$( { declare -f hostload_collect; echo "hostload_collect $since"; } | timeout 30 bash -c "$cmd" 2>/dev/null | hostload_rows "$name")
+      out=$( { declare -f hostload_collect; echo "hostload_collect $since"; } | timeout -k 5 25 bash -c "$cmd" 2>/dev/null | hostload_rows "$name")
       if [ -n "$out" ]; then printf '%s\n' "$out" >"$dir/$name"; else rm -f "$dir/$name"; fi
     fi
     [ ! -s "$dir/$name" ] || cat "$dir/$name" >>"$STATE_DIR/hostload.new"
   done
+  # Повтор пары (хост, час) уронил бы весь upsert: остаётся первая строка, свой хост идёт раньше удалённых.
   # Замена целиком: надзор на auto08 читает файл в любой момент. Права — как у state.
-  mv -f "$STATE_DIR/hostload.new" "$STATE_DIR/hostload"
+  awk -F'\t' '!seen[$1, $2]++' "$STATE_DIR/hostload.new" >"$STATE_DIR/hostload.uniq" &&
+    mv -f "$STATE_DIR/hostload.uniq" "$STATE_DIR/hostload"
+  rm -f "$STATE_DIR/hostload.new"
 }
 
 # SQL для MONITORING_STATE_SINK. Час с меньшим числом замеров полный не затирает (файл sysstat обрезан или удалён).

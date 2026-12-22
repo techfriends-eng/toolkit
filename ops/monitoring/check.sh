@@ -315,11 +315,9 @@ insert into host_checks (worst, disk_pct, mem_avail_mb, ingest_age_h, cert_days_
 values ('$worst', $disk, $mem, ${ingest_age_h:-null}, ${left:-null}, '${code}', $errs);
 SQL
 
-# --- нагрузка по часам --------------------------------------------------------
-# Файл $STATE_DIR/hostload; тревог не даёт, сбой проверкам не мешает.
+# Нагрузка по часам уходит тем же вызовом из файла прошлого такта: сбор идёт последним (ниже), тревоги его не ждут.
 # shellcheck source=/dev/null  # рядом с check.sh
 . "$(dirname "$0")/hostload.sh"
-hostload_check
 
 # --- состояние в health.check_state (MON-08) ----------------------------------
 # На auto08 это делает надзор (overseer health); хост без надзора отдаёт SQL своей команде-приёмнику.
@@ -350,3 +348,7 @@ if [ -n "${HC_PING_URL:-}" ]; then
 fi
 
 echo "worst=$worst disk=${disk}% mem=${mem}MB ingest=${ingest_age_h:-?}h cert=${left:-?}d console=${code:-?} errs=$errs"
+
+# --- нагрузка по часам --------------------------------------------------------
+# Строго последней, после тревог и пинга: зависший sadf или удалённый хост их не задержит. Файл $STATE_DIR/hostload.
+hostload_check

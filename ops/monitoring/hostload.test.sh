@@ -59,20 +59,21 @@ out=$(printf "%s\t1.0\t2.0\t3.0\t\t\t4\n%s\t1.0\t2.0\t3.0\t'); drop--\t\t4\nму
 STATE_DIR=$tmp/state NAME=wsa100
 printf '#!/usr/bin/env bash\necho x >>"%s/calls"\nbash -s\n' "$tmp" >"$tmp/bin/fakessh"
 chmod +x "$tmp/bin/fakessh"
-HOSTLOAD_REMOTE="supan8n=fakessh; progon=exit 255; плохо"
+HOSTLOAD_REMOTE="supan8n=fakessh; wsa100=fakessh; progon=exit 255; плохо"
 hostload_check
 hostload_check
 f=$tmp/state/hostload
 [ "$(grep -c '^wsa100' "$f")" = 3 ] && [ "$(grep -c '^supan8n' "$f")" = 3 ] && ! grep -q '^progon' "$f" && ok "свои и удалённые часы в файле" || bad "файл" "$(cat "$f")"
-[ "$(wc -l <"$tmp/calls")" = 1 ] && ok "удалённый хост — раз в час" || bad "раз в час" "$(cat "$tmp/calls")"
+[ -z "$(cut -f1,2 "$f" | sort | uniq -d)" ] && ok "повтора пары (хост, час) нет" || bad "повтор" "$(cat "$f")"
+[ "$(wc -l <"$tmp/calls")" = 2 ] && ok "удалённый хост — раз в час" || bad "раз в час" "$(cat "$tmp/calls")"
 grep -q 'не разобрана' "$tmp/log" && ok "неразобранная запись видна в журнале" || bad "журнал" "$(cat "$tmp/log" 2>/dev/null)"
 
 sql=$(hostload_sql "$f")
 [[ $sql == *"('wsa100', to_timestamp($H), 40.0, 60.0, 20.0, 70.0, 12.0, 2)"* && $sql == *", null, null, 1)"* && $sql == *"on conflict (host, hour)"* ]] && ok "SQL" || bad "SQL" "$sql"
 : >"$f"
 hostload_sql "$f" >/dev/null && bad "пустой файл" "код 0" || ok "нет данных — SQL не строится"
-rm -f "$f"
+echo x >"$f"
 HOSTLOAD_OFF=1 hostload_check
-[ ! -e "$f" ] && ok "HOSTLOAD_OFF" || bad "HOSTLOAD_OFF" "файл есть"
+[ ! -e "$f" ] && ok "HOSTLOAD_OFF убирает старый файл" || bad "HOSTLOAD_OFF" "файл есть"
 
 [ "$fails" = 0 ] && echo "все тесты прошли" || { echo "упало: $fails"; exit 1; }

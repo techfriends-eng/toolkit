@@ -44,4 +44,21 @@ rm -rf "$tmp/state" "$tmp/sent"
 run >/dev/null
 grep -qs 'agent:orphaned' "$tmp/sent" && ok "без тени тот же ключ уходит тревогой" || bad "без тени" "$(cat "$tmp/sent" 2>/dev/null)"
 
+# Зависший сбор нагрузки (sadf, удалённый хост) тревогу не задерживает: он идёт после неё.
+rm -rf "$tmp/state" "$tmp/sent"
+mkdir -p "$tmp/hang" "$tmp/sa"
+printf '#!/usr/bin/env bash\nexec sleep 5\n' >"$tmp/hang/sadf"
+chmod +x "$tmp/hang/sadf"
+: >"$tmp/sa/sa$(date +%d)"
+run PATH="$tmp/hang:$PATH" HOSTLOAD_SA_DIR="$tmp/sa" HOSTLOAD_REMOTE="x=sleep 5" >"$tmp/out" &
+pid=$!
+for _ in $(seq 100); do
+  grep -qs '^worst=' "$tmp/out" && break
+  sleep 0.1
+done
+kill -0 "$pid" 2>/dev/null && grep -qs 'agent:orphaned' "$tmp/sent" && ok "зависший сбор нагрузки тревогу не задерживает" || bad "зависший сбор" "$(cat "$tmp/sent" "$tmp/out" 2>/dev/null)"
+pkill -P "$pid" 2>/dev/null
+kill "$pid" 2>/dev/null
+wait "$pid" 2>/dev/null
+
 [ "$fails" = 0 ] && echo "все тесты прошли" || { echo "провалов: $fails"; exit 1; }
