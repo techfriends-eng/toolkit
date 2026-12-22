@@ -333,8 +333,18 @@ fi
 if [ "$SUMMARY_MODE" = 1 ]; then
   body=$(render_summary)
   "$ALERT_CMD" "" "$body"
-elif [ -n "$changed" ]; then
-  "$ALERT_CMD" "" "Состояние ${NAME} изменилось:${changed}"
+else
+  # Недоставленное ждёт в файле, а не в state: откат уровня в state надзор принял бы за новую смену.
+  UNSENT="$STATE_DIR/unsent"
+  unsent=$(tail -c 2000 "$UNSENT" 2>/dev/null | iconv -c -f UTF-8 -t UTF-8)
+  if [ -n "$changed$unsent" ]; then
+    if "$ALERT_CMD" "" "Состояние ${NAME} изменилось:${changed}${unsent:+
+Раньше, не было доставлено:${unsent}}"; then
+      rm -f "$UNSENT"
+    elif [ -n "$changed" ]; then
+      printf '\n[%s]%s' "$(date '+%d.%m %H:%M')" "$changed" >>"$UNSENT"
+    fi
+  fi
 fi
 
 # --- внешний свидетель -------------------------------------------------------

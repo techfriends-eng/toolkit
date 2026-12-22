@@ -48,7 +48,8 @@ THREAD="${ALERT_THREAD_ID:-${BDS_TOPIC_LOGS:-}}"
 case "${ALERT_CHAT_ID:-}" in -*) ;; *) THREAD="" ;; esac
 
 # Хвост лога режут по байтам (tail -c в runjob.sh): половину буквы Telegram отвергает, как и текст длиннее 4096 знаков.
-TEXT=$(printf '%s' "$TEXT" | iconv -c -f UTF-8 -t UTF-8 2>/dev/null) || true
+CLEAN=$(printf '%s' "$TEXT" | iconv -c -f UTF-8 -t UTF-8 2>/dev/null)
+[ -n "$CLEAN" ] && TEXT=$CLEAN
 TEXT=$(LC_ALL=C.UTF-8; printf '%s' "${TEXT:0:3900}")
 
 # Ответ Telegram: BODY — тело, HTTP — код (000 — ответа нет), ERR — ошибка curl.
@@ -56,7 +57,8 @@ TEXT=$(LC_ALL=C.UTF-8; printf '%s' "${TEXT:0:3900}")
 # прокси gate01 по Tailscale, как n8n на том же хосте).
 send() {
   local out err
-  err=$(mktemp)
+  # Без временного файла (диск только для чтения, кончились inode) тревога всё равно уходит, теряется лишь текст ошибки.
+  err=$(mktemp 2>/dev/null) || err=/dev/null
   out=$(curl -sS -m 20 ${ALERT_PROXY:+--proxy "$ALERT_PROXY"} -w '\n%{http_code}' \
     -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN:-}/sendMessage" \
     --data-urlencode "chat_id=${ALERT_CHAT_ID:-}" \
@@ -64,12 +66,14 @@ send() {
     --data-urlencode "text=${TEXT}" \
     --data-urlencode "disable_web_page_preview=true" 2>"$err")
   HTTP=${out##*$'\n'} BODY=${out%$'\n'*}
-  ERR=$(head -c 200 "$err")
-  rm -f "$err"
+  ERR=$(cat "$err")
+  [ "$err" = /dev/null ] || rm -f "$err"
 }
 
 # Сбой сети, 5xx и 429 — до трёх попыток; тема удалена — в General: тревога не в той теме лучше потерянной.
-for try in 1 2 3; do
+try=0
+while [ "$try" -lt 3 ]; do
+  try=$((try + 1))
   send
   [ "$HTTP" = 200 ] && exit 0
   pause=${ALERT_RETRY_SLEEP:-5}
@@ -81,7 +85,9 @@ for try in 1 2 3; do
     400)
       [[ -n $THREAD && $BODY == *"message thread not found"* ]] || break
       logger -t monitoring "alert.sh: темы ${THREAD} нет, тревога уходит в General" 2>/dev/null
-      THREAD="" pause=0
+      THREAD="" # уход в General попытку не тратит; второй раз сюда не попасть
+      try=$((try - 1))
+      continue
       ;;
     4*) break ;;
   esac
@@ -92,7 +98,7 @@ done
 [ -z "$STAMP" ] || rm -f "$STAMP"
 why="HTTP ${HTTP:-000}: $(printf '%s' "$BODY" | sed -n 's/.*"description":"\([^"]*\)".*/\1/p')${ERR}"
 [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && why=${why//"$TELEGRAM_BOT_TOKEN"/***}
-why="тревога НЕ доставлена в Telegram (${why}): $(printf '%s' "$TEXT" | head -n 2 | tr '\n' ' ')"
+why="тревога НЕ доставлена в Telegram (${why:0:300}): $(printf '%s' "$TEXT" | head -n 2 | tr '\n' ' ')"
 echo "alert.sh: $why" >&2
 logger -t monitoring "$why" 2>/dev/null
 exit 1

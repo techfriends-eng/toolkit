@@ -44,6 +44,15 @@ rm -rf "$tmp/state" "$tmp/sent"
 run >/dev/null
 grep -qs 'agent:orphaned' "$tmp/sent" && ok "без тени тот же ключ уходит тревогой" || bad "без тени" "$(cat "$tmp/sent" 2>/dev/null)"
 
+# Недоставленная тревога повторяется следующим тактом, хотя уровень не менялся; доставленная больше не идёт.
+rm -rf "$tmp/state" "$tmp/sent"
+run MONITORING_ALERT_CMD=false >/dev/null
+[ ! -e "$tmp/sent" ] && run >/dev/null
+grep -qs 'не было доставлено' "$tmp/sent" && grep -qs 'agent:orphaned' "$tmp/sent" && ok "недоставленная тревога ушла следующим тактом" || bad "повтор недоставленной" "$(cat "$tmp/sent" 2>/dev/null)"
+rm -f "$tmp/sent"
+run >/dev/null
+[ ! -e "$tmp/sent" ] && ok "после доставки повтора нет" || bad "лишний повтор" "$(cat "$tmp/sent")"
+
 # Зависший сбор нагрузки (sadf, удалённый хост) тревогу не задерживает: он идёт после неё.
 rm -rf "$tmp/state" "$tmp/sent"
 mkdir -p "$tmp/hang" "$tmp/sa"

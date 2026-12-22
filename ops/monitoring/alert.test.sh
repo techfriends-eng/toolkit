@@ -25,7 +25,7 @@ line=$(sed -n "${n}p" "$T/replies")
 [ -n "$line" ] || line=$(tail -n 1 "$T/replies")
 code=${line%% *}
 if [ "$code" = 000 ]; then
-  echo "curl: (28) timeout https://api.telegram.org/botTOKEN:1/sendMessage" >&2
+  echo "curl: (28) timeout $(printf 'x%.0s' $(seq "${PAD:-0}")) https://api.telegram.org/botTOKEN:1/sendMessage" >&2
   printf '\n000'
   exit 28
 fi
@@ -64,6 +64,26 @@ run '403 {"ok":false,"description":"Forbidden: bot was kicked"}' "" "приве�
 
 run '000 -' "" "привет"
 [ "$rc:$(calls)" = 1:3 ] && ! grep -q 'TOKEN:1' "$tmp/journal" "$tmp/err" && ok "сеть лежит: код 1, токена в журнале нет" || bad "сеть" "$rc $(calls) $(cat "$tmp/journal")"
+
+
+# Длинная ошибка: место обрезки (300 знаков) перебирается через весь токен.
+leak=""
+for pad in $(seq 215 4 260); do
+  PAD=$pad run '000 -' "" "привет"
+  grep -q 'botTOK' "$tmp/journal" "$tmp/err" && leak="$leak $pad"
+done
+[ -z "$leak" ] && ok "обрезка не оставляет куска токена" || bad "обрезка токена" "$leak"
+
+run $'502 bad\n502 bad\n400 {"ok":false,"description":"Bad Request: message thread not found"}\n200 {"ok":true}' "" "привет"
+[ "$rc:$(calls)" = 0:4 ] && ok "уход в General не тратит последнюю попытку" || bad "тема на третьей попытке" "$rc $(calls)"
+
+TMPDIR=/nonexist run '200 {"ok":true}' "" "привет"
+[ "$rc:$(calls)" = 0:1 ] && ok "временный файл не создаётся — тревога уходит" || bad "нет /tmp" "$rc $(calls)"
+
+printf '#!/usr/bin/env bash\nexit 127\n' >"$tmp/bin/iconv" && chmod +x "$tmp/bin/iconv"
+run '200 {"ok":true}' "" "привет"
+grep -q '^text=привет$' "$tmp/call1" && ok "iconv не работает — уходит исходный текст" || bad "iconv" "$(cat "$tmp/call1")"
+rm "$tmp/bin/iconv"
 
 run '403 {"ok":false}' x.service
 [ "$rc" = 1 ] && run '200 {"ok":true}' x.service && [ "$(calls)" = 1 ] && ok "недоставленная тревога юнита не глушит следующую" || bad "метка после отказа" "$rc $(calls)"
