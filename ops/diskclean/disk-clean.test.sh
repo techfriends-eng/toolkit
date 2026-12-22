@@ -21,7 +21,7 @@ stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" >"$tmp/bin/$1"; chmod +x "$tmp/
   stub journalctl 'echo "journalctl $*" >>"$CALLS"; [ "$1" != --disk-usage ] || echo "Archived and active journals take up 340M."'
   stub apt-get 'echo "apt-get $*" >>"$CALLS"; exit "${APT_RC:-0}"'
   stub snap 'if [ "$1" = list ]; then printf "%s\n" "Name Version Rev Tracking Publisher Notes" "core22 1 3129 latest canonical base,disabled" "core22 2 3200 latest canonical base" "snapd 1 28254 latest canonical snapd,disabled"; else echo "snap $*" >>"$CALLS"; fi'
-  stub ps 'echo "${PS_OUT:-  5 bash}"'
+  stub ps 'echo "${PS_OUT:-  5 bash}"; exit "${PS_RC:-0}"'
   stub getent '[ "$2" = nobody-x ] || echo "$2:x:1:1::$FAKE_HOME/$2:/bin/sh"'
   stub runuser 'echo "runuser $2" >>"$CALLS"; shift 3; exec "$@"'
   stub npm 'echo "npm $*" >>"$CALLS"; exit "${NPM_RC:-0}"'
@@ -60,13 +60,13 @@ grep -qx 'snap remove core22 --revision=3129' "$calls" && grep -qx 'snap remove 
   [ "$(grep '^npm' "$calls")" = "npm cache clean --force --cache $homes/big/.npm" ] &&
   ok "npm: только кэш сверх предела, от владельца, ссылка пропущена" || bad "npm" "$(cat "$calls")"
 
-for p in "3 npm ci" "9000 npm install --no-audit" "3 node /usr/bin/npm ci" "3 npm exec some-mcp" "3 node /usr/lib/npm/bin/npx-cli.js x"; do
+for p in "3 npm ci" "9000 npm install --no-audit" "3 node /usr/bin/npm ci" "3 npm clean-install" "3 npm exec some-mcp" "3 node /usr/lib/npm/bin/npx-cli.js x"; do
   fresh
   EXTRA=("PS_OUT=  $p")
   out=$(run --apply); rc=$?
   [ "$rc" = 0 ] && ! grep -q '^npm' "$calls" && grep -q 'ставит пакеты' <<<"$out" && ok "занят: $p" || bad "занят: $p" "$rc $out"
 done
-for p in "9000 npm exec some-mcp" "9000 npm run dev" "3 bash /home/u/npm-notes.sh"; do
+for p in "9000 npm exec some-mcp" "9000 npm run dev" "3 gemini -p run npm ci and test" "3 node /usr/bin/claude -p fix; npm install fails"; do
   fresh
   EXTRA=("PS_OUT=  $p")
   run --apply >/dev/null
@@ -78,6 +78,11 @@ EXTRA=("PS_OUT=  3 npm ci")
 head -c 3000000 /dev/zero >"$homes/big/.npm/_cacache/blob2"
 out=$(run --apply); rc=$?
 [ "$rc" = 1 ] && ! grep -q '^npm' "$calls" && ok "пропуск при кэше втрое больше предела — код 1" || bad "пропуск, кэш втрое" "$rc $out"
+
+fresh
+EXTRA=(PS_RC=1)
+run --apply >/dev/null
+! grep -q '^npm' "$calls" && ok "ps не ответил — кэш не трогать" || bad "ps не ответил" "$(cat "$calls")"
 
 fresh
 EXTRA=(NPM_RC=1)

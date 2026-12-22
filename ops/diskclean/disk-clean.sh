@@ -67,11 +67,16 @@ clean_apt() {
 
 # Кэш нужен npm, пока он ставит пакеты. Запущенный через npx сервер живёт сутками и кэш уже не читает,
 # поэтому npx считается занятостью только первый час.
+# Смотрится только начало команды: «npm ci» в тексте промпта агента занятостью не считается.
+# Список процессов не получен — считаем, что занят.
 npm_busy() {
-  ps -eo etimes=,args= | awk '
-    /(^|[ \/])npm(-cli\.js)?( -[^ ]+)* (install|i|ci|add|update|up|rebuild)( |$)/ { busy = 1 }
-    /(^|[ \/])(npm(-cli\.js)?( -[^ ]+)* (exec|x)|npx(-cli\.js)?)( |$)/ && $1 < 3600 { busy = 1 }
-    END { exit !busy }'
+  local list
+  list=$(ps -eo etimes=,args=) || return 0
+  awk '
+    { age = $1; sub(/^ *[0-9]+ +/, ""); sub(/^([^ ]*\/)?node +/, "") }
+    /^([^ ]*\/)?npm(-cli\.js)?( -[^ ]+)* (install|i|ci|ic|clean-install|install-test|it|install-ci-test|cit|add|update|up|rebuild)( |$)/ { busy = 1 }
+    /^([^ ]*\/)?(npm(-cli\.js)?( -[^ ]+)* (exec|x|create|init)|npx(-cli\.js)?)( |$)/ && age < 3600 { busy = 1 }
+    END { exit !busy }' <<<"$list"
 }
 
 # npm_skip <пользователь> <МБ> <причина>: пропуск молчит, пока кэш не вырос втрое против предела.
