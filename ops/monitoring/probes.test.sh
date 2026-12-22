@@ -219,7 +219,7 @@ EC2_IDLE_WATCH="flap=i-busy@r"
 EC2_IDLE_BUSY_CMD_FLAP=busy
 ec2idle_check
 is "ec2: занят — ok" ec2:flap ok
-[ -f "$EC2_IDLE_STATE_DIR/flap" ] && ok "ec2: отметка занятости записана" || bad "ec2: отметка занятости записана" "нет файла"
+[ -f "$EC2_IDLE_STATE_DIR/flap.busy" ] && ok "ec2: отметка занятости записана" || bad "ec2: отметка занятости записана" "нет файла"
 EC2_IDLE_BUSY_CMD_FLAP=idle
 EC2IDLE_NOW=$((EC2IDLE_NOW + 30 * 60))
 reset
@@ -230,6 +230,23 @@ EC2IDLE_NOW=$((EC2IDLE_NOW + 15 * 60))
 reset
 ec2idle_check
 is "ec2: свободен 45 мин — warn" ec2:flap warn
+# Потолок действует и в отсрочке: выше потолка ключ не возвращается в ok при паузе прогона (ревью PR 24).
+reset
+EC2IDLE_NOW=$((EC2IDLE_NOW - 30 * 60))
+EC2_IDLE_HARD_MAX_MIN=180
+ec2idle_check
+is "ec2: выше потолка, свободен в отсрочке — warn" ec2:flap warn
+[[ ${VAL[ec2:flap]} == *"потолок 180"*"был занят 15 мин назад"* ]] && ok "ec2: потолок и отсрочка в тексте" || bad "ec2: потолок и отсрочка в тексте" "${VAL[ec2:flap]}"
+unset EC2_IDLE_HARD_MAX_MIN
+EC2IDLE_NOW=$((EC2IDLE_NOW + 30 * 60))
+# Имя «.»: отметка — обычный файл с суффиксом, а не сам каталог.
+reset
+EC2_IDLE_WATCH=".=i-busy@r"
+EC2_IDLE_BUSY_CMD__=busy
+ec2idle_check
+[ -f "$EC2_IDLE_STATE_DIR/..busy" ] && ok "ec2: имя из точки — отметка файлом" || bad "ec2: имя из точки — отметка файлом" "нет файла"
+rm -f "$EC2_IDLE_STATE_DIR/..busy"
+EC2_IDLE_WATCH="flap=i-busy@r"
 reset
 EC2_IDLE_GRACE_MIN=0
 EC2IDLE_NOW=$((EC2IDLE_NOW - 40 * 60))
@@ -241,12 +258,12 @@ rm -rf "$EC2_IDLE_STATE_DIR"
 reset
 EC2_IDLE_BUSY_CMD_FLAP=busy
 CHECK_DRY=1 ec2idle_check
-[ ! -e "$EC2_IDLE_STATE_DIR/flap" ] && ok "ec2: CHECK_DRY отметку не пишет" || bad "ec2: CHECK_DRY отметку не пишет" "файл есть"
+[ ! -e "$EC2_IDLE_STATE_DIR/flap.busy" ] && ok "ec2: CHECK_DRY отметку не пишет" || bad "ec2: CHECK_DRY отметку не пишет" "файл есть"
 ec2idle_check
 EC2_IDLE_WATCH="flap=i-stopped@r"
 reset
 ec2idle_check
-[ ! -e "$EC2_IDLE_STATE_DIR/flap" ] && ok "ec2: выключен — отметка снята" || bad "ec2: выключен — отметка снята" "файл есть"
+[ ! -e "$EC2_IDLE_STATE_DIR/flap.busy" ] && ok "ec2: выключен — отметка снята" || bad "ec2: выключен — отметка снята" "файл есть"
 rm -rf "$EC2_IDLE_STATE_DIR"
 EC2IDLE_NOW=$(date -d '2026-12-18T12:00:00Z' +%s)
 # Настоящий ec2idle_describe с подставным aws: только describe-instances, файл ключа — через окружение.
