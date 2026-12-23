@@ -259,8 +259,9 @@ if [ -n "${CHECK_DRY:-}" ]; then
 fi
 
 # --- сравнение с прошлым состоянием ------------------------------------------
-mkdir -p "$STATE_DIR"
-touch "$STATE"
+[ -d "$STATE_DIR" ] || install -d -m 755 "$STATE_DIR" # не под umask ручного запуска: каталог читает надзор
+# Время файла state — отметка «уровни посчитаны и записаны»: по нему надзор (bds-overseer) решает, жив ли мониторинг.
+# До записи файл не трогать: такт, который каждый раз срывается раньше, выглядел бы живым.
 changed=""
 shadowed() { # ключ -> 0, если он под шаблоном MONITOR_SHADOW
   local pat
@@ -271,9 +272,7 @@ shadowed() { # ключ -> 0, если он под шаблоном MONITOR_SHAD
   for pat in "${pats[@]}"; do case "$1" in $pat) return 0 ;; esac; done
   return 1
 }
-: >"$STATE_DIR/state.new"
 for k in "${!SEV[@]}"; do
-  echo "$k=${SEV[$k]}" >>"$STATE_DIR/state.new"
   prev=$(grep -m1 "^$k=" "$STATE" 2>/dev/null | cut -d= -f2)
   cur=${SEV[$k]}
   [ "$prev" = "$cur" ] && continue
@@ -292,8 +291,29 @@ for k in "${!SEV[@]}"; do
 ${line}"
   fi
 done
-sort "$STATE_DIR/state.new" -o "$STATE"
-rm -f "$STATE_DIR/state.new"
+# Замена целиком: на полном диске `sort -o` обрезал бы прежний файл, и пустое состояние получило бы свежее время.
+# Имя с pid: ручной запуск рядом с таймером не забирает чужой файл. Права явно: state читает надзор под своим
+# пользователем, а umask ручного запуска бывает 077.
+state_saved=1 state_alert=""
+state_new="$STATE_DIR/state.new.$$"
+STATE_FAILED="${MONITORING_RUN_DIR:-/run}/monitoring-state-failed"
+find "$STATE_DIR" -maxdepth 1 -name 'state.new*' -mmin +60 -delete 2>/dev/null # остатки убитых тактов
+if { for k in "${!SEV[@]}"; do echo "$k=${SEV[$k]}"; done | sort >"$state_new" &&
+  chmod 644 "$state_new" && mv -f "$state_new" "$STATE"; }; then
+  rm -f "$STATE_FAILED"
+else
+  state_saved=0
+  rm -f "$state_new"
+  worst=crit
+  logger -t monitoring "${NAME}: состояние проверок не записано в ${STATE}"
+  # Раз в 6 часов, а не каждый такт. Отметка в /run (диск состояния сейчас не пишется) и ставится после доставки.
+  if [ -z "$(find "$STATE_FAILED" -mmin -360 2>/dev/null)" ]; then
+    state_alert=1
+    changed="${changed}
+🔴 state: состояние проверок не записано, надзор видит прежнее
+    → df -h ${STATE_DIR}"
+  fi
+fi
 
 # --- история в Postgres ------------------------------------------------------
 # ingest_age_h заполняет проверка stack-radar; на хосте без неё — null.
@@ -321,7 +341,8 @@ SQL
 
 # --- состояние в health.check_state (MON-08) ----------------------------------
 # На auto08 это делает надзор (overseer health); хост без надзора отдаёт SQL своей команде-приёмнику.
-if [ -n "${MONITORING_STATE_SINK:-}" ]; then
+# Состояние не записано — не выгружаем: старые уровни получили бы свежее время, и хост выглядел бы живым.
+if [ -n "${MONITORING_STATE_SINK:-}" ] && [ "$state_saved" = 1 ]; then
   # shellcheck source=/dev/null  # рядом с check.sh
   . "$(dirname "$0")/statesink.sh"
   if ! sink_err=$(state_sink_push "${MONITORING_HOST:-$NAME}" "$STATE" "$(hostload_sql "$STATE_DIR/hostload")" 2>&1); then
@@ -350,8 +371,10 @@ else
 Раньше, не было доставлено:${unsent}}"; then
       rm -f "$UNSENT"
     elif [ -n "$changed" ]; then
-      printf '\n[%s]%s' "$(date '+%d.%m %H:%M')" "$changed" >>"$UNSENT"
+      # Не доставлено и в очередь не легло (тот же полный диск) — тревогу о state повторит следующий такт.
+      printf '\n[%s]%s' "$(date '+%d.%m %H:%M')" "$changed" >>"$UNSENT" || state_alert=""
     fi
+    [ -z "$state_alert" ] || touch "$STATE_FAILED" 2>/dev/null
   fi
 fi
 
