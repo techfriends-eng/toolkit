@@ -295,10 +295,18 @@ done
 
 # --- ошибки в журнале за час -------------------------------------------------
 # Только err и выше, без фонового шума: sshd ловит сканы, networkctl ругается на исчезнувшие veth docker.
-errs=$(journalctl -p err --since '-1 hour' --no-pager 2>/dev/null |
-  grep -vcE 'sshd|networkctl|kex_exchange_identification' || true)
-errs=${errs:-0}
-note journal "$(grade "$errs" 10 60)" "${errs} ошибок в журнале за час" "sudo journalctl -p err --since '-1 hour' --no-pager"
+# -o json: одна запись — одна строка. В обычном выводе запись с переводами строк считалась несколько раз, а пустой
+# журнал («-- No entries --») — за одну ошибку.
+# Код — самого journalctl: нечитаемый журнал тоже пуст, а grep без находок выходит с 1.
+if errs=$(
+  journalctl -p err --since '-1 hour' --no-pager -o json 2>/dev/null |
+    grep -vcE 'sshd|networkctl|kex_exchange_identification'
+  exit "${PIPESTATUS[0]}"
+); then
+  note journal "$(grade "$errs" 10 60)" "${errs} ошибок в журнале за час" "sudo journalctl -p err --since '-1 hour' --no-pager"
+else
+  note journal warn "журнал не прочитан" "sudo journalctl -p err --since '-1 hour' --no-pager"
+fi
 
 if [ -n "${CHECK_DRY:-}" ]; then
   [ "$SUMMARY_MODE" = 1 ] && { render_summary; exit 0; }
@@ -324,11 +332,21 @@ shadowed() { # ключ -> 0, если он под шаблоном MONITOR_SHAD
   for pat in "${pats[@]}"; do case "$1" in $pat) return 0 ;; esac; done
   return 1
 }
+# Ключи, чья текущая тревога осталась в тени: снятый с тени ключ сообщает о себе, хотя уровень не менялся.
+SHADOWED="$STATE_DIR/shadowed"
+# То же и уровни прошлого такта, когда state не записался: без них каждый такт принимал бы те же уровни за новую
+# смену. В /run, а не рядом со state: диск состояния в этот момент не пишется.
+STATE_TOLD="${MONITORING_RUN_DIR:-/run}/monitoring-state-told"
+prev_state=$STATE prev_shadowed=$SHADOWED
+# Старше state — остаток прежней версии после отката: такт с тех пор state записал, и верен он.
+[ ! -r "$STATE_TOLD" ] || [ ! "$STATE_TOLD" -nt "$STATE" ] || prev_state=$STATE_TOLD prev_shadowed=$STATE_TOLD.shadowed
 while IFS= read -r k; do
   [ -n "$k" ] || continue
-  prev=$(grep -m1 "^$k=" "$STATE" 2>/dev/null | cut -d= -f2)
+  prev=$(grep -m1 "^$k=" "$prev_state" 2>/dev/null | cut -d= -f2)
   cur=${SEV[$k]}
-  [ "$prev" = "$cur" ] && continue
+  if [ "$prev" = "$cur" ]; then
+    if [ "$cur" = ok ] || shadowed "$k" || ! grep -qxF -- "$k" "$prev_shadowed" 2>/dev/null; then continue; fi
+  fi
   if [ "$cur" = ok ] && [ -n "$prev" ]; then
     # Тишина = норма (bds-content ADR 0001 п. 9, решение автора 2026-11-15): возврат в норму — информация
     # для системы, а не для человека. Пишется в журнал и host_checks, в Telegram не уходит.
@@ -374,9 +392,19 @@ unsent=$(awk -v state="$STATE" 'NF { l[++n] = $0 }
     printf "%s", out
   }' "$UNSENT" 2>/dev/null)
 # Раньше state: такт, прерванный между записью уровня и отправкой, иначе потерял бы тревогу. Снимается после доставки.
-[ -z "$changed" ] || printf '\n[%s]%s' "$(date '+%d.%m %H:%M')" "$changed" >>"$UNSENT"
+told=1 # новые уровни сообщены или ждут в unsent
+[ -z "$changed" ] || printf '\n[%s]%s' "$(date '+%d.%m %H:%M')" "$changed" >>"$UNSENT" || told=0
 # Задачи не прочитаны — их прежние уровни остаются: иначе старый провал после простоя базы пришёл бы как новый.
-jobs_kept() { [ -z "${JOBS_UNREAD:-}" ] || grep '^job:' "$STATE" 2>/dev/null || true; }
+jobs_kept() { [ -z "${JOBS_UNREAD:-}" ] || grep '^job:' "$prev_state" 2>/dev/null || true; }
+levels() {
+  local k
+  for k in "${!SEV[@]}"; do echo "$k=${SEV[$k]}"; done
+  jobs_kept
+}
+shadowed_now() {
+  local k
+  for k in "${!SEV[@]}"; do [ "${SEV[$k]}" = ok ] || ! shadowed "$k" || echo "$k"; done
+}
 # Замена целиком: на полном диске `sort -o` обрезал бы прежний файл, и пустое состояние получило бы свежее время.
 # Имя с pid: ручной запуск рядом с таймером не забирает чужой файл. Права явно: state читает надзор под своим
 # пользователем, а umask ручного запуска бывает 077.
@@ -384,9 +412,14 @@ state_saved=1 state_alert=""
 state_new="$STATE_DIR/state.new.$$"
 STATE_FAILED="${MONITORING_RUN_DIR:-/run}/monitoring-state-failed"
 find "$STATE_DIR" -maxdepth 1 -name 'state.new*' -mmin +60 -delete 2>/dev/null # остатки убитых тактов
-if { { for k in "${!SEV[@]}"; do echo "$k=${SEV[$k]}"; done; jobs_kept; } | sort >"$state_new" &&
-  chmod 644 "$state_new" && mv -f "$state_new" "$STATE"; }; then
-  rm -f "$STATE_FAILED"
+if { levels | sort >"$state_new" && chmod 644 "$state_new" && mv -f "$state_new" "$STATE"; }; then
+  # После state: такт, прерванный здесь, повторит тревогу снятого с тени ключа, а не потеряет её.
+  # Замена целиком, как у state: `>` на полном диске обнулил бы список, и снятый с тени ключ промолчал бы.
+  { shadowed_now >"$state_new" && chmod 644 "$state_new" && mv -f "$state_new" "$SHADOWED"; } || {
+    rm -f "$state_new"
+    logger -t monitoring "${NAME}: список ключей в тени не записан в ${SHADOWED}, остаётся прежний"
+  }
+  rm -f "$STATE_FAILED" "$STATE_TOLD" "$STATE_TOLD.shadowed"
 else
   state_saved=0
   rm -f "$state_new"
@@ -438,19 +471,27 @@ if [ -n "${MONITORING_STATE_SINK:-}" ] && [ "$state_saved" = 1 ]; then
 fi
 
 # --- отправка ----------------------------------------------------------------
+# Ниже ключ state есть только в тексте сводки: уровни для state и надзора посчитаны раньше.
+levels_now=$(levels)
 if [ "$SUMMARY_MODE" = 1 ]; then
+  [ "$state_saved" = 1 ] || note state crit "состояние проверок не записано, надзор видит прежнее" "df -h ${STATE_DIR}"
   body=$(render_summary)
   # В сводке текущие проблемы целиком: доставлена — ждать в unsent больше нечему.
-  "$ALERT_CMD" "" "$body" 9>&- && rm -f "$UNSENT"
+  "$ALERT_CMD" "" "$body" 9>&- && rm -f "$UNSENT" && told=1
 elif [ -n "$changed$unsent" ]; then
   if "$ALERT_CMD" "" "Состояние ${NAME} изменилось:${changed}${unsent:+
 Раньше, не было доставлено:${unsent}}" 9>&-; then
     rm -f "$UNSENT"
+    told=1
   elif [ -n "$state_alert" ]; then
     # Остальное уже в unsent. Не легло и это (тот же полный диск) — тревогу о state повторит следующий такт.
     printf '\n[%s]%s' "$(date '+%d.%m %H:%M')" "$state_line" >>"$UNSENT" || state_alert=""
   fi
   [ -z "$state_alert" ] || touch "$STATE_FAILED" 2>/dev/null
+fi
+# Не сообщено и не отложено в unsent — отметки нет, и следующий такт повторит.
+if [ "$state_saved" = 0 ] && [ "$told" = 1 ]; then
+  { shadowed_now >"$STATE_TOLD.shadowed" && printf '%s\n' "$levels_now" >"$STATE_TOLD"; } 2>/dev/null || rm -f "$STATE_TOLD"
 fi
 
 # --- внешний свидетель -------------------------------------------------------
@@ -469,3 +510,5 @@ echo "worst=$worst disk=${disk}% mem=${mem}MB ingest=${ingest_age_h:-?}h cert=${
 exec 9>&-
 # Строго последней, после тревог и пинга: зависший sadf или удалённый хост их не задержит. Файл $STATE_DIR/hostload.
 hostload_check
+# Код такта — «проверка отработала», а не код последнего сбора: на ненулевой юнит шлёт тревогу (OnFailure).
+exit 0
