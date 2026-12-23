@@ -259,7 +259,7 @@ if [ -n "${CHECK_DRY:-}" ]; then
 fi
 
 # --- сравнение с прошлым состоянием ------------------------------------------
-mkdir -p "$STATE_DIR"
+[ -d "$STATE_DIR" ] || install -d -m 755 "$STATE_DIR" # не под umask ручного запуска: каталог читает надзор
 # Время файла state — отметка «уровни посчитаны и записаны»: по нему надзор (bds-overseer) решает, жив ли мониторинг.
 # До записи файл не трогать: такт, который каждый раз срывается раньше, выглядел бы живым.
 changed=""
@@ -294,7 +294,7 @@ done
 # Замена целиком: на полном диске `sort -o` обрезал бы прежний файл, и пустое состояние получило бы свежее время.
 # Имя с pid: ручной запуск рядом с таймером не забирает чужой файл. Права явно: state читает надзор под своим
 # пользователем, а umask ручного запуска бывает 077.
-state_saved=1
+state_saved=1 state_alert=""
 state_new="$STATE_DIR/state.new.$$"
 STATE_FAILED="${MONITORING_RUN_DIR:-/run}/monitoring-state-failed"
 find "$STATE_DIR" -maxdepth 1 -name 'state.new*' -mmin +60 -delete 2>/dev/null # остатки убитых тактов
@@ -306,9 +306,9 @@ else
   rm -f "$state_new"
   worst=crit
   logger -t monitoring "${NAME}: состояние проверок не записано в ${STATE}"
-  # Раз в 6 часов, а не каждый такт. Отметка в /run: диск состояния сейчас как раз не пишется.
+  # Раз в 6 часов, а не каждый такт. Отметка в /run (диск состояния сейчас не пишется) и ставится после доставки.
   if [ -z "$(find "$STATE_FAILED" -mmin -360 2>/dev/null)" ]; then
-    touch "$STATE_FAILED" 2>/dev/null
+    state_alert=1
     changed="${changed}
 🔴 state: состояние проверок не записано, надзор видит прежнее
     → df -h ${STATE_DIR}"
@@ -371,8 +371,10 @@ else
 Раньше, не было доставлено:${unsent}}"; then
       rm -f "$UNSENT"
     elif [ -n "$changed" ]; then
-      printf '\n[%s]%s' "$(date '+%d.%m %H:%M')" "$changed" >>"$UNSENT"
+      # Не доставлено и в очередь не легло (тот же полный диск) — тревогу о state повторит следующий такт.
+      printf '\n[%s]%s' "$(date '+%d.%m %H:%M')" "$changed" >>"$UNSENT" || state_alert=""
     fi
+    [ -z "$state_alert" ] || touch "$STATE_FAILED" 2>/dev/null
   fi
 fi
 

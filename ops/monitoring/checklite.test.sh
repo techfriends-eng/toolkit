@@ -29,7 +29,7 @@ run() { # доп. переменные окружения передаются �
     -u OPENROUTER_KEY_FILE -u MONITORING_HOST -u MONITOR_ENV_SKIP -u AGENT_QUEUE_CRON_USERS -u AGENT_TASKS_CHECKOUTS -u CHECK_DRY \
     MONITORING_ENV_FILE="" CHECKS_DIR="$tmp/checks" MONITOR_ENV_FILES="" MONITORING_NO_DB=1 MONITOR_NAME=testhost MONITORING_STATE_DIR="$tmp/state" MONITORING_RUN_DIR="$tmp/run" \
     MONITORING_ALERT_CMD="$tmp/alert" AGENT_RUNS_DIRS="$tmp/nope" MONITORING_STATE_SINK="cat >'$tmp/sql'" \
-    "$@" bash "$HERE/check.sh" 2>"$tmp/err")
+    "$@" bash "$HERE/check.sh" ${CHECK_ARG:+"$CHECK_ARG"} 2>"$tmp/err")
 }
 
 out=$(run MONITOR_SHADOW="a* nomatch")
@@ -98,6 +98,13 @@ chmod +x "$tmp/nologger/logger" "$tmp/nosort/sort"
 stale
 run PATH="$tmp/nologger:$PATH" MONITOR_SHADOW="*" >/dev/null 2>&1
 untouched && ok "такт, убитый до записи state, время файла не обновил" || bad "убитый такт" "$(ls -l "$tmp/state") $(cat "$tmp/state/state")"
+# Telegram не принял, а очередь недоставленного не пишется (каталог вместо файла): отметки «сообщили» нет. Сводка её тоже не ставит.
+stale
+mkdir "$tmp/state/unsent"
+run PATH="$tmp/nosort:$PATH" MONITORING_ALERT_CMD=false >/dev/null 2>&1
+rmdir "$tmp/state/unsent"
+CHECK_ARG=--summary run PATH="$tmp/nosort:$PATH" >/dev/null
+[ ! -e "$tmp/run/monitoring-state-failed" ] && ok "state не записан, тревога не доставлена: следующий такт её повторит" || bad "отметка без доставки" "$(ls "$tmp/run")"
 stale
 out=$(run PATH="$tmp/nosort:$PATH")
 untouched && ok "state не записан: прежний файл цел, время старое" || bad "запись state" "$(ls -l "$tmp/state") $(cat "$tmp/state/state")"
@@ -110,5 +117,9 @@ stale
 (umask 077 && run >/dev/null)
 [ "$(stat -c %a "$tmp/state/state")" = 644 ] && [ ! -e "$tmp/run/monitoring-state-failed" ] && ok "umask 077: state читается другим пользователем, отметка сбоя снята" || bad "права state" "$(ls -l "$tmp/state" "$tmp/run")"
 ! untouched && [ $(($(date +%s) - $(stat -c %Y "$tmp/state/state"))) -lt 60 ] && ok "удачный такт время файла обновляет" || bad "удачный такт" "$(ls -l "$tmp/state")"
+
+rm -rf "$tmp/state"
+(umask 077 && run >/dev/null)
+[ "$(stat -c %a "$tmp/state")" = 755 ] && ok "umask 077: новый каталог состояния открыт для чтения" || bad "права каталога" "$(ls -ld "$tmp/state")"
 
 [ "$fails" = 0 ] && echo "все тесты прошли" || { echo "провалов: $fails"; exit 1; }
