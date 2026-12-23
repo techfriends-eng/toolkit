@@ -1,6 +1,6 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { join, normalize } from "node:path";
 
 /**
@@ -22,37 +22,35 @@ function spawned(r: SpawnSyncReturns<string>): { rc: number; out: string } {
 }
 
 /**
- * docker CLI с пределом времени. Предел убивает только сам CLI, контейнер работал бы дальше, поэтому `docker run` пишет id
- * контейнера в файл, и по пределу контейнер с этим id снимается. Имя вызывающего (`--name`) не трогаем. SIGKILL: SIGTERM
- * клиент переслал бы в контейнер, где bash в роли PID 1 его не слушает, и вызов ждал бы конца команды. `command`
- * подменяется в тестах.
+ * docker CLI с пределом времени. Предел убивает только сам CLI, контейнер работал бы дальше, поэтому `docker run` получает
+ * свою метку, и по пределу снимаются контейнеры с ней. Метка, а не имя или `--cidfile`: меток может быть сколько угодно,
+ * и флагам вызывающего она не мешает. SIGKILL: SIGTERM клиент переслал бы в контейнер, где bash в роли PID 1 его не
+ * слушает, и вызов ждал бы конца команды. `command` подменяется в тестах.
  */
 export function dockerWithLimit(timeoutMs: number, command = "docker"): Docker {
-  const limit = { encoding: "utf8", killSignal: "SIGKILL" } as const;
+  const call = (args: string[], timeout: number) =>
+    spawnSync(command, args, { encoding: "utf8", killSignal: "SIGKILL", timeout });
   return (args) => {
-    if (args[0] !== "run")
-      return spawned(spawnSync(command, args, { ...limit, timeout: timeoutMs }));
-    const tmp = mkdtempSync(join(tmpdir(), "toolkit-docker-"));
-    try {
-      const cidFile = join(tmp, "cid");
-      const argv = ["run", "--cidfile", cidFile, ...args.slice(1)];
-      const r = spawnSync(command, argv, { ...limit, timeout: timeoutMs });
-      const res = spawned(r);
-      if ((r.error as NodeJS.ErrnoException | undefined)?.code !== "ETIMEDOUT") return res;
-      // Файла нет, пока контейнер не создан: предел вышел, например, на скачивании образа.
-      const id = existsSync(cidFile) ? readFileSync(cidFile, "utf8").trim() : "";
-      const rm = id && spawnSync(command, ["rm", "-f", id], { ...limit, timeout: 60_000 });
-      const left = !rm
-        ? "контейнер не создан"
-        : `контейнер ${rm.status === 0 ? "" : `${id} не `}снят`;
-      return {
-        rc: res.rc,
-        out: `${res.out}\nкоманда не уложилась в ${timeoutMs / 1000} с, ${left}`,
-      };
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
+    if (args[0] !== "run") return spawned(call(args, timeoutMs));
+    const label = `toolkit.run=${randomUUID()}`;
+    const r = call(["run", "--label", label, ...args.slice(1)], timeoutMs);
+    const res = spawned(r);
+    if ((r.error as NodeJS.ErrnoException | undefined)?.code !== "ETIMEDOUT") return res;
+    return {
+      rc: res.rc,
+      out: `${res.out}\nкоманда не уложилась в ${timeoutMs / 1000} с, ${remove(label)}`,
+    };
   };
+
+  function remove(label: string): string {
+    const found = call(["ps", "-aq", "--filter", `label=${label}`], 60_000);
+    if (found.status !== 0) return `контейнер мог остаться: docker ps -a --filter label=${label}`;
+    // Пусто, если предел вышел, например, на скачивании образа.
+    const ids = found.stdout.split(/\s+/).filter(Boolean);
+    if (ids.length === 0) return "контейнера нет";
+    const rm = call(["rm", "-f", ...ids], 60_000);
+    return rm.status === 0 ? "контейнер снят" : `контейнер ${ids.join(" ")} не снят`;
+  }
 }
 
 export const dockerCli: Docker = dockerWithLimit(180_000);

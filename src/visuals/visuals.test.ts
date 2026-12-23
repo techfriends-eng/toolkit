@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -354,22 +354,49 @@ test("dockerCli: по пределу снимается контейнер эт�
   // Клиент, который не слушает SIGTERM, как `docker run`, когда команда внутри контейнера его не слушает.
   writeFileSync(
     fake,
-    `#!/usr/bin/env bash\necho "$*" >>"${log}"\n[ "$1" = run ] || exit 0\ncase "$*" in *быстро*) echo готово; exit 124 ;; *образ*) ;; *) echo c0ffee >"$3" ;; esac\ntrap '' TERM\nsleep 9 & wait; wait\n`,
+    // Как у docker: из повторных --cidfile действует последний, метки складываются, `ps` ищет по метке.
+    `#!/usr/bin/env bash
+echo "$*" >>"${log}"
+case "$1" in
+  ps) l=$(cat "${log}.label"); [ -n "$l" ] && [ "$*" = "ps -aq --filter label=$l" ] && echo c0ffee; exit 0 ;;
+  run) ;;
+  *) exit 0 ;;
+esac
+: >"${log}.label"
+case "$*" in *быстро*) echo готово; exit 124 ;; *образ*) sleep 9 & wait ;; esac
+prev=
+for a in "$@"; do
+  case "$prev" in --cidfile) cid=$a ;; --label) echo "$a" >"${log}.label" ;; esac
+  case "$a" in --cidfile=*) cid=\${a#*=} ;; esac
+  prev=$a
+done
+[ -z "$cid" ] || echo c0ffee >"$cid"
+trap '' TERM
+sleep 9 & wait; wait
+`,
   );
   chmodSync(fake, 0o755);
   const docker = dockerWithLimit(1500, fake);
   const started = Date.now();
-  // Своё имя вызывающего и `--name` в самой команде снятию не мешают.
-  const slow = docker(["run", "--rm", "--name=своё", "img", "bash", "-c", "долго", "--name"]);
-  assert.ok(Date.now() - started < 6000);
-  assert.notEqual(slow.rc, 0);
-  assert.match(slow.out, /не уложилась в 1\.5 с, контейнер снят/);
-  const [run, rm] = readFileSync(log, "utf8").trim().split("\n");
-  assert.match(run, /^run --cidfile \S+ --rm --name=своё img bash -c долго --name$/);
-  assert.equal(rm, "rm -f c0ffee");
+  const cid = join(dir, "cid");
+  // Имя и файл id вызывающего, те же слова в самой команде снятию не мешают; файл вызывающего остаётся его.
+  for (const own of [["--name=своё"], ["--cidfile", cid], [`--cidfile=${cid}`]]) {
+    writeFileSync(log, "");
+    const slow = docker(["run", "--rm", ...own, "img", "bash", "-c", "долго", "--name"]);
+    assert.notEqual(slow.rc, 0);
+    assert.match(slow.out, /не уложилась в 1\.5 с, контейнер снят$/);
+    const [run, ps, rm] = readFileSync(log, "utf8").trim().split("\n");
+    const label = /^run --label (\S+) --rm (.+) img bash -c долго --name$/.exec(run!);
+    assert.equal(label?.[2], own.join(" "));
+    assert.equal(ps, `ps -aq --filter label=${label?.[1]}`);
+    assert.equal(rm, "rm -f c0ffee");
+    if (own[0] !== "--name=своё") assert.equal(readFileSync(cid, "utf8"), "c0ffee\n");
+    rmSync(cid, { force: true });
+  }
+  assert.ok(Date.now() - started < 15_000);
 
   writeFileSync(log, "");
-  assert.match(docker(["run", "образ"]).out, /контейнер не создан$/);
+  assert.match(docker(["run", "образ"]).out, /контейнера нет$/);
   assert.doesNotMatch(readFileSync(log, "utf8"), /^rm /m);
 
   // Код 124 самой команды таймаутом не считается; остальные команды docker идут как есть.
