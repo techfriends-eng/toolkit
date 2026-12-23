@@ -53,7 +53,8 @@ dsn_is "пароль параметром адреса" 'postgres://h/d?sslmode=
 dsn_is "пароль единственным параметром адреса" 'postgresql://u@h/d?password=p' 'postgresql://u@h/d' 'p'
 dsn_is "одно имя базы" 'ledger' 'ledger' ''
 for bad_dsn in "host=h password='s3cret user=u" 'host=h PASSWORD=s3cret user=u' 'host=h sslpassword=s3cret' \
-  "user=u dbname='host=h password=s3cret'" 'postgres://u@h/d?Password=s3cret' 'postgres://h/d?password=a&password=s3cret'; do
+  "user=u dbname='host=h password=s3cret'" 'postgres://u@h/d?Password=s3cret' 'postgres://h/d?password=a&password=s3cret' 'postgres://u@h/d?pass%77ord=s3cret' \
+  'postgres://u@h/d?sslmode=require&%70assword=s3cret'; do
   rm -f "$PSQL_ARGS"
   out=$(LLM_LEDGER_DB_URL=$bad_dsn llm_ledger_log s m 2>&1)
   [ ! -e "$PSQL_ARGS" ] && [[ $out == *"не разобран"* && $out != *s3cret* ]] && ok "неразобранный DSN: psql не вызван, пароль не напечатан (${bad_dsn//s3cret/…})" || bad "неразобранный DSN $bad_dsn: $out"

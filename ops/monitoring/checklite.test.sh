@@ -213,6 +213,10 @@ grep -q '^journal=ok|2 ошибок' <<<"$out" && ok "журнал считае�
 stub journalctl 'exit 1'
 out=$(dry)
 grep -q '^journal=warn|журнал не прочитан' <<<"$out" && ok "журнал не прочитан — warn, а не «0 ошибок»" || bad "нечитаемый журнал" "$(grep '^journal' <<<"$out")"
+stub sudo '[[ " $* " == *" -c "* ]] || cat >>"$HOST_CHECKS_SQL"'
+export HOST_CHECKS_SQL="$tmp/host_checks.sql"
+out=$(run PATH="$tmp/stub:$PATH" MONITORING_NO_DB=)
+grep -q '^values (.*, null);$' "$HOST_CHECKS_SQL" && [[ $out == *" errs=?" ]] && ok "журнал не прочитан: в истории null, в итоге «?»" || bad "история при нечитаемом журнале" "$out $(grep '^values' "$HOST_CHECKS_SQL")"
 
 fresh
 out=$(dry CONSOLE_URL=http://127.0.0.1:9/)
