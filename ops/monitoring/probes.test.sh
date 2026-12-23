@@ -331,6 +331,34 @@ is "tg: запись без имени видна" "tg_poll_errors:?" warn
   [ -z "$(tgpoll_lines log "$tmp")" ] && [ -z "$(tgpoll_lines log "$tmp/old.log")" ] && [ -n "$(tgpoll_lines log "$tmp/new.log")" ]
 ) && ok "tg: log — только свежий файл, каталог не обходится" || bad "tg: log — только свежий файл" "строки не те"
 
+# Источника нет или выражение битое — «не проверено», а не «0 ошибок».
+mkdir -p "$tmp/sd"
+cat >"$tmp/sd/systemctl" <<'STUB'
+#!/usr/bin/env bash
+case "${*: -1}" in live) echo loaded ;; gone) echo not-found ;; *) exit 1 ;; esac
+STUB
+printf '#!/usr/bin/env bash\necho "поллер запущен"\n' >"$tmp/sd/journalctl"
+chmod +x "$tmp/sd/systemctl" "$tmp/sd/journalctl"
+(
+  unset -f tgpoll_lines
+  . "$HERE/tgpoll.sh"
+  PATH="$tmp/sd:$PATH"
+  TG_POLLERS="live=unit:live gone=unit:gone,beat=$tmp/beat_fresh nosd=unit:nosd nolog=log:$tmp/нет.log dir=log:$tmp old=log:$tmp/old.log"
+  tgpoll_check
+  TG_POLLERS="re=unit:live" TG_POLL_ERR_RE='fetch (failed' tgpoll_check
+  for k in live gone nosd nolog dir old re; do echo "$k=${SEV[tg_poll_errors:$k]}|${VAL[tg_poll_errors:$k]}"; done
+  echo "age=${SEV[tg_poll_age:gone]}"
+) >"$tmp/src.out"
+want="live=ok|0 ошибок опроса за час
+gone=warn|источник не прочитан: unit:gone
+nosd=warn|источник не прочитан: unit:nosd
+nolog=warn|источник не прочитан: log:$tmp/нет.log
+dir=warn|источник не прочитан: log:$tmp
+old=ok|0 ошибок опроса за час
+re=warn|выражение TG_POLL_ERR_RE не разобрано
+age=ok"
+[ "$(cat "$tmp/src.out")" = "$want" ] && ok "tg: нет источника или битое выражение — warn" || bad "tg: источник" "$(cat "$tmp/src.out")"
+
 # --- feeds ---------------------------------------------------------------------
 FEEDS_DB=sat
 feeds_rows() {
@@ -364,7 +392,7 @@ out=$(env -u PORT_PROBES -u PG_PROBES -u MCP_PROBES -u EC2_IDLE_WATCH -u TG_POLL
 grep -q '^disk=' <<<"$out" && ok "check.sh: сухой прогон без новых переменных идёт" || bad "check.sh: сухой прогон" "$out $(cat "$tmp/check.err")"
 grep -qE '^(ports|pgremote|mcp|ec2|tg_poll_errors|tg_poll_age|feeds_down)' <<<"$out" && bad "check.sh: новых ключей без переменных нет" "$out" || ok "check.sh: новых ключей без переменных нет"
 out=$(env TG_POLLERS="x=unit:no-such-unit-$$" CHECK_DRY=1 MONITORING_ENV_FILE="" MONITORING_NO_DB=1 CHECKS_DIR="$tmp/nochecks" bash "$HERE/check.sh" 2>"$tmp/check.err")
-grep -q '^tg_poll_errors:x=ok' <<<"$out" && ! grep -q 'unbound' "$tmp/check.err" && ok "check.sh: модуль подключается под set -u" || bad "check.sh: модуль подключается" "$out $(cat "$tmp/check.err")"
+grep -q '^tg_poll_errors:x=warn|источник не прочитан' <<<"$out" && ! grep -q 'unbound' "$tmp/check.err" && ok "check.sh: модуль подключается под set -u" || bad "check.sh: модуль подключается" "$out $(cat "$tmp/check.err")"
 
 echo
 [ "$fails" = 0 ] && echo "все тесты прошли" || { echo "провалов: $fails"; exit 1; }

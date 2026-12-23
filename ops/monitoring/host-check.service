@@ -1,6 +1,8 @@
 [Unit]
 Description=Проверка состояния хоста
 After=network-online.target
+# Такт, который не дошёл до конца (предел времени, ошибка в env, убит), сам о себе не сообщит.
+OnFailure=alert@%n.service
 
 [Service]
 Type=oneshot

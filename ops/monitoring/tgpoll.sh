@@ -23,10 +23,18 @@ TGPOLL_ERR_RE_DEFAULT='fetch failed|ETELEGRAM|ECONNRESET|ETIMEDOUT|EAI_AGAIN|Too
 TGPOLL_CONFLICT_RE='terminated by other getUpdates|Conflict.*getUpdates|getUpdates.*Conflict'
 
 # Строки источника за последний час. Отдельной функцией — чтобы тест подменил её.
+# Код 1 — источника нет или он не читается: тишина тогда ничего не говорит о поллере.
 tgpoll_lines() { # вид значение
+  local load
   case "$1" in
-    unit) journalctl -u "$2" --since '-1 hour' --no-pager -o cat 2>/dev/null ;;
+    unit)
+      # journalctl на незнакомый юнит молчит с кодом 0, поэтому спрашивается systemd.
+      load=$(systemctl show --property=LoadState --value -- "$2" 2>/dev/null)
+      [ -n "$load" ] && [ "$load" != not-found ] || return 1
+      journalctl -u "$2" --since '-1 hour' --no-pager -o cat 2>/dev/null || return 1
+      ;;
     log)
+      [ -f "$2" ] && [ -r "$2" ] || return 1
       # У лога нет общих меток времени: берётся хвост, и только если файл менялся за последний час.
       [ -n "$(find "$2" -maxdepth 0 -type f -mmin -60 2>/dev/null)" ] && tail -n 200 "$2" 2>/dev/null
       ;;
@@ -44,6 +52,7 @@ tgpoll_age_min() {
 tgpoll_check() {
   local entry bot kind target beat bw bc lines errs conflicts age re warn_n hint
   local -a entries
+  local missing
   re=${TG_POLL_ERR_RE:-$TGPOLL_ERR_RE_DEFAULT}
   warn_n=${TG_POLL_ERR_WARN:-5}
   [[ $warn_n =~ ^[0-9]+$ ]] || warn_n=5
@@ -64,16 +73,22 @@ tgpoll_check() {
     else
       hint="tail -n 50 $target"
     fi
-    lines=$(tgpoll_lines "$kind" "$target")
+    missing=""
+    lines=$(tgpoll_lines "$kind" "$target") || missing=1
     # grep -c печатает 0 и выходит с кодом 1, когда совпадений нет: «|| true», а не «|| echo 0».
     conflicts=$(printf '%s\n' "$lines" | grep -aciE "$TGPOLL_CONFLICT_RE" || true)
-    errs=$(printf '%s\n' "$lines" | grep -aciE "$re" || true)
+    # Код 2 — выражение не разобрано, и число ошибок неизвестно.
+    errs=$(printf '%s\n' "$lines" | grep -aciE -- "$re" 2>/dev/null) || [ $? = 1 ] || errs=""
     if [ "${conflicts:-0}" -gt 0 ]; then
       note "tg_poll_errors:$bot" crit "$conflicts Conflict за час — токен опрашивает второй поллер" "$hint"
-    elif [ "${errs:-0}" -ge "$warn_n" ]; then
+    elif [ -n "$missing" ]; then
+      note "tg_poll_errors:$bot" warn "источник не прочитан: $kind:$target" "проверить TG_POLLERS в /etc/monitoring.env; $hint"
+    elif [ -z "$errs" ]; then
+      note "tg_poll_errors:$bot" warn "выражение TG_POLL_ERR_RE не разобрано" "проверить TG_POLL_ERR_RE в /etc/monitoring.env"
+    elif [ "$errs" -ge "$warn_n" ]; then
       note "tg_poll_errors:$bot" warn "$errs ошибок опроса за час (порог $warn_n) — сеть/DNS хоста или Telegram" "$hint"
     else
-      note "tg_poll_errors:$bot" ok "${errs:-0} ошибок опроса за час"
+      note "tg_poll_errors:$bot" ok "$errs ошибок опроса за час"
     fi
     [ -n "$beat" ] || continue
     bw=15
