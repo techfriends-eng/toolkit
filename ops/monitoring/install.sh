@@ -9,6 +9,10 @@
 # /etc/monitoring.env (640 root:monitoring) заполняется руками по README.md.
 set -euo pipefail
 
+case "${1:-}" in
+  '' | --lite | --alert-only) ;;
+  *) echo "install.sh: неизвестный аргумент «$1», есть --lite и --alert-only" >&2; exit 2 ;;
+esac
 HERE=$(cd "$(dirname "$0")" && pwd)
 [ "$(id -u)" = 0 ] || { echo "install.sh: нужен root" >&2; exit 1; }
 

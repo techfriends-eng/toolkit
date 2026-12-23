@@ -49,4 +49,10 @@ grep -q "select 'gate02', key, level, now() from cur" "$tmp/got" && ok "приё
 MONITORING_STATE_SINK="exit 3" state_sink_push gate02 "$tmp/state" && bad "сбой приёмника" "код 0" || ok "сбой приёмника виден по коду"
 MONITORING_STATE_SINK_TIMEOUT=1 MONITORING_STATE_SINK="sleep 5" state_sink_push gate02 "$tmp/state" && bad "таймаут" "код 0" || ok "зависший приёмник обрывается"
 
+SECONDS=0
+MONITORING_STATE_SINK_TIMEOUT=1 MONITORING_STATE_SINK='trap "" TERM; sleep 12; sleep 12' state_sink_push gate02 "$tmp/state"
+[ "$SECONDS" -lt 10 ] && ok "приёмник, глухой к TERM, обрывается" || bad "глухой приёмник" "$SECONDS с"
+err=$(MONITORING_STATE_SINK='echo причина >&2; exit 3' state_sink_push gate02 "$tmp/state" 2>&1)
+[ "$err" = причина ] && ok "ошибка приёмника доходит до журнала" || bad "ошибка приёмника" "$err"
+
 [ "$fails" = 0 ] && echo "все тесты прошли" || { echo "провалов: $fails"; exit 1; }

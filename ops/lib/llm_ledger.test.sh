@@ -13,6 +13,8 @@ cat >"$TMP/bin/psql" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$PSQL_ARGS"
 cat >"$PSQL_ARGS.sql"
+printf '%s' "${PGPASSWORD:-}" >"$PSQL_ARGS.pw"
+[ -z "${PSQL_HANG:-}" ] || exec sleep 30
 [ -e "$PSQL_FAIL" ] && { echo "connection refused" >&2; exit 2; }
 exit 0
 SH
@@ -29,10 +31,12 @@ unset LLM_LEDGER_DB_URL LLM_LEDGER_DB_URL_FILE
 llm_ledger_log caption deepseek/deepseek-chat project=telegram_bds
 [ ! -e "$PSQL_ARGS" ] && ok "без DSN — psql не вызывается" || bad "без DSN вызван psql"
 
-printf 'postgresql://llm_writer.t:p@h:5432/postgres' >"$TMP/dsn"
+printf 'postgresql://llm_writer.t:p%%40\\s@h:5432/postgres' >"$TMP/dsn"
 export LLM_LEDGER_DB_URL_FILE="$TMP/dsn" LLM_LEDGER_PROJECT=wiki_visualizer
 llm_ledger_log prompt_refine "deepseek/deepseek-chat" ref="o'reilly_kafka" prompt=120 completion=80 cost=0.0003
-has "DSN из файла" "postgresql://llm_writer.t:p@h:5432/postgres"
+has "DSN из файла, пароля в аргументах нет" "postgresql://llm_writer.t@h:5432/postgres"
+[ "$(cat "$PSQL_ARGS.pw")" = 'p@\s' ] && ok "пароль через PGPASSWORD, %40 раскрыт" || bad "пароль: $(cat "$PSQL_ARGS.pw")"
+[ -z "${PGPASSWORD:-}" ] && ok "окружение вызывающего цело" || bad "PGPASSWORD протёк"
 has "проект по умолчанию" "project=wiki_visualizer"
 has "ref с кавычкой — переменной, не в SQL" "ref=o'reilly_kafka"
 has "токены" "prompt=120"
@@ -50,6 +54,19 @@ out="$(llm_ledger_log write m 2>&1; echo "rc=$?")"
 rm -f "$PSQL_FAIL"
 [[ "$out" == *"запись не удалась: connection refused"* ]] && ok "сбой базы — строка в stderr" || bad "сбой базы: $out"
 [[ "$out" == *"rc=0" ]] && ok "сбой базы — код 0" || bad "сбой базы: код не 0"
+
+SECONDS=0
+out="$(PSQL_HANG=1 LLM_LEDGER_TIMEOUT=1 llm_ledger_log write m 2>&1; echo "rc=$?")"
+[ "$SECONDS" -lt 10 ] && [[ $out == *"rc=0" ]] && ok "база молчит — не ждём" || bad "база молчит: $SECONDS с, $out"
+cat >"$TMP/strict.sh" <<'SH'
+set -euo pipefail
+. "$1"
+_llm_ledger_dsn() { return 1; }
+llm_ledger_log write m
+echo жив
+SH
+out="$(bash "$TMP/strict.sh" "$HERE/llm_ledger.sh" 2>&1)" || true
+[[ $out == *жив ]] && ok "DSN не прочитан — скрипт под set -e жив" || bad "DSN не прочитан: $out"
 
 rm -f "$PSQL_ARGS"
 llm_ledger_log "" m

@@ -18,13 +18,19 @@ _llm_ledger_dsn() {
   fi
 }
 
+# Переменные из pg_env вызывающего — только этому psql: ни в argv (как было бы у env), ни в окружение скрипта.
+_llm_ledger_psql() (
+  export "${pg_env[@]}"
+  exec timeout -k 2 "${LLM_LEDGER_TIMEOUT:-15}" psql "$@"
+)
+
 # llm_ledger_log <stage> <model> [key=value ...]
 #   ключи: project provider site ref prompt completion reasoning cost cached(true|false) ok(true|false)
 #          models_version
 llm_ledger_log() {
   local stage="${1:-}" model="${2:-}" dsn kv k v
   shift 2 || true
-  dsn="$(_llm_ledger_dsn)"
+  dsn="$(_llm_ledger_dsn)" || { echo "llm_ledger_log: DSN не прочитан" >&2; return 0; }
   [ -n "$dsn" ] || return 0
   if [ -z "$stage" ] || [ -z "$model" ]; then
     echo "llm_ledger_log: нужны stage и model" >&2
@@ -47,7 +53,16 @@ llm_ledger_log() {
   fi
   [ "$cached" = true ] && cost=0
   # nullif(:'x', '') — пустое значение уходит NULL; числа приводятся в SQL, мусор даёт ошибку psql → stderr.
-  if ! psql "$dsn" -X -q -v ON_ERROR_STOP=1 \
+  # Пароль — через PGPASSWORD: DSN в аргументах виден в ps всем пользователям хоста.
+  local -a pg_env=(PGCONNECT_TIMEOUT=5)
+  if [[ $dsn =~ ^(postgres(ql)?://[^:/@?]+):([^@/]*)@(.*)$ ]]; then
+    dsn="${BASH_REMATCH[1]}@${BASH_REMATCH[4]}"
+    v=${BASH_REMATCH[3]//\\/\\\\}
+    printf -v v '%b' "${v//%/\\x}" # %40 в адресе — это @, а в PGPASSWORD пароль как есть
+    pg_env+=("PGPASSWORD=$v")
+  fi
+  # С пределом: база приняла соединение и молчит — конвейер не ждёт журнал.
+  if ! _llm_ledger_psql "$dsn" -X -q -v ON_ERROR_STOP=1 \
     -v project="$project" -v stage="$stage" -v model="$model" -v provider="$provider" -v site="$site" \
     -v ref="$ref" -v prompt="$prompt" -v completion="$completion" -v reasoning="$reasoning" \
     -v cost="${cost:-0}" -v cached="$cached" -v ok="$ok" -v models_version="$models_version" \

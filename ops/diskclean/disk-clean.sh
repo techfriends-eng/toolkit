@@ -5,7 +5,7 @@
 # Что чистится: журнал systemd сверх предела, пакеты apt, кэш npm сверх предела, отключённые версии snap.
 # Чего здесь нет намеренно: /tmp (его чистит systemd-tmpfiles), клоны, рабочие каталоги, запуски агентов, бэкапы.
 #
-# Настройки (/etc/disk-clean.env, файл необязателен):
+# Настройки (/etc/disk-clean.env, файл необязателен; переменная, заданная при запуске, сильнее):
 #   DISKCLEAN_JOURNAL_MB   предел журнала, МБ, по умолчанию 100; 0 — не трогать
 #   DISKCLEAN_NPM_MB       кэш npm больше этого очищается целиком, МБ, по умолчанию 150
 #                          пропущен (npm занят или не найден), а кэш втрое больше предела — это отказ с тревогой
@@ -21,6 +21,20 @@ case "${1:-}" in
 esac
 [ $# -le 1 ] || { echo "disk-clean: лишние аргументы" >&2; exit 2; }
 [ "${DISKCLEAN_UID:-$(id -u)}" = 0 ] || { echo "disk-clean: нужен root" >&2; exit 2; }
+
+# Файл читается и здесь, а не только юнитом: ручной --apply стёр бы то, что в нём велено не трогать.
+ENV_FILE=${DISKCLEAN_ENV_FILE-/etc/disk-clean.env}
+if [ -n "$ENV_FILE" ] && [ -e "$ENV_FILE" ]; then
+  [ -r "$ENV_FILE" ] || { echo "disk-clean: $ENV_FILE не читается" >&2; exit 2; }
+  preset=" ${!DISKCLEAN_*} " # заданное в окружении важнее файла; внутри файла, как у systemd, — последняя строка
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ $line =~ ^[[:space:]]*(DISKCLEAN_[A-Z_]+)=(.*)$ ]] || continue
+    key=${BASH_REMATCH[1]} val=${BASH_REMATCH[2]}
+    val=${val%"${val##*[![:space:]]}"}
+    case "$val" in \"*\" | \'*\') val=${val:1:${#val}-2} ;; esac
+    [[ $preset == *" $key "* ]] || printf -v "$key" '%s' "$val"
+  done <"$ENV_FILE"
+fi
 
 JOURNAL_MB=${DISKCLEAN_JOURNAL_MB:-100}
 NPM_MB=${DISKCLEAN_NPM_MB:-150}
@@ -110,14 +124,16 @@ clean_snap() {
   local list name rev found=0
   have snap || { say snap "нет snap, пропуск"; return; }
   list=$(LC_ALL=C snap list --all 2>/dev/null) || { fail snap "snap list"; return; }
-  # Отключённая версия — прежняя, действующая стоит рядом.
+  # Прежняя версия — отключённая рядом с действующей. Без действующей отключён весь snap: его удаление снесло бы целиком.
   while read -r name rev; do
     [ -n "$name" ] || continue
     found=1
     say snap "$name, версия $rev, отключена"
     [ "$APPLY" = 1 ] || continue
     retry snap remove "$name" --revision="$rev" >/dev/null || fail snap "$name $rev"
-  done < <(awk 'NR>1 && $NF ~ /(^|,)disabled(,|$)/ {print $1, $3}' <<<"$list")
+  done < <(awk 'NR>1 && $NF ~ /(^|,)disabled(,|$)/ { off[++n] = $1 " " $3; name[n] = $1; next }
+    NR>1 { live[$1] = 1 }
+    END { for (i = 1; i <= n; i++) if (name[i] in live) print off[i] }' <<<"$list")
   [ "$found" = 1 ] || say snap "отключённых версий нет"
 }
 

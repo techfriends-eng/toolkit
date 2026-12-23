@@ -68,5 +68,18 @@ is badthr warn "порог 0 читается как 1"
 [[ "${HINT[job:rare1]}" == *"job_runs where job='rare1'"* ]] && ok "подсказка" || bad "подсказка" "${HINT[job:rare1]}"
 [ -z "${SEV[job:]:-}" ] && ok "пустая строка пропущена" || bad "пустая строка" "${SEV[job:]:-}"
 
+[ "${SEV[jobs_db]:-}" = ok ] && ok "расписание читается" || bad "jobs_db" "${SEV[jobs_db]:-}"
+
+# Сбой запроса — не «задач нет»; таблиц ещё нет — молчим.
+SEV=() VAL=()
+jobs_rows() { return 1; }
+psql_db() { return 1; }
+jobs_check
+[ "${SEV[jobs_db]:-}" = warn ] && [ "$JOBS_UNREAD" = 1 ] && ok "сбой запроса — warn" || bad "сбой запроса" "${SEV[jobs_db]:-}"
+SEV=()
+psql_db() { echo t; }
+jobs_check
+[ -z "${SEV[jobs_db]:-}" ] && [ -z "$JOBS_UNREAD" ] && ok "таблиц нет — без ключа" || bad "таблиц нет" "${SEV[jobs_db]:-}"
+
 [ "$fails_n" = 0 ] && echo "все тесты jobs прошли" || echo "провалов: $fails_n"
 exit "$fails_n"

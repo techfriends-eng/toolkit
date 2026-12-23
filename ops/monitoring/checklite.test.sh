@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A && ok || bad безопасно: ok и bad не падают.
-# shellcheck disable=SC2015
+# shellcheck disable=SC2015,SC2016  # тело заглушек раскрывается при их запуске
 # Сквозной тест check.sh в профиле без Postgres (MONITORING_NO_DB=1) и «тени» MONITOR_SHADOW: без root,
 # без /etc/monitoring.env и без Telegram. Запуск: bash ops/monitoring/checklite.test.sh
 set -uo pipefail
@@ -121,5 +121,118 @@ stale
 rm -rf "$tmp/state"
 (umask 077 && run >/dev/null)
 [ "$(stat -c %a "$tmp/state")" = 755 ] && ok "umask 077: новый каталог состояния открыт для чтения" || bad "права каталога" "$(ls -ld "$tmp/state")"
+
+# --- сбой не читается как норма, а зависание не глушит тревогу ---
+fresh() { rm -rf "$tmp/state" "$tmp/sent" "$tmp/sql" "$tmp/stub" "$tmp/checks"; mkdir -p "$tmp/stub" "$tmp/checks"; }
+stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" >"$tmp/stub/$1"; chmod +x "$tmp/stub/$1"; }
+dry() { run CHECK_DRY=1 PATH="$tmp/stub:$PATH" "$@"; }
+
+fresh
+stub sudo 'exec sleep 60'
+SECONDS=0
+out=$(run PATH="$tmp/stub:$PATH" MONITORING_NO_DB= MONITORING_DB_TIMEOUT=1 CERT_PATH=)
+[ "$SECONDS" -lt 20 ] && grep -qs '🔴 pg: нет соединения' "$tmp/sent" && ok "зависший Postgres: тревога ушла" || bad "зависший Postgres" "$SECONDS с $(cat "$tmp/sent" 2>/dev/null)"
+grep -q '^TimeoutStartSec=' "$HERE/host-check.service" && ok "у такта есть предел systemd" || bad "TimeoutStartSec" "нет"
+
+fresh
+out=$(dry CONSOLE_URL=http://127.0.0.1:9/)
+grep -q '^console=crit|нет ответа' <<<"$out" && ok "консоль лежит — crit" || bad "консоль" "$(grep '^console' <<<"$out")"
+
+fresh
+git init -q "$tmp/repo" 2>/dev/null
+stub git 'exit 128'
+out=$(dry MONITOR_REPOS="$tmp/repo")
+grep -q "^git_unpushed=warn|git не прочитал: $tmp/repo" <<<"$out" && ok "git отказал — не «чисто»" || bad "git отказал" "$(grep '^git_' <<<"$out")"
+fresh
+out=$(dry MONITOR_REPOS="$tmp/repo /нет/такого")
+grep -q '^git_unpushed=warn|git не прочитал: /нет/такого$' <<<"$out" && ok "пути нет — warn" || bad "пути нет" "$(grep '^git_' <<<"$out")"
+out=$(dry MONITOR_REPOS="$tmp/repo")
+grep -q '^git_unpushed=ok' <<<"$out" && ok "чистое дерево — ok" || bad "чистое дерево" "$(grep '^git_' <<<"$out")"
+if [ "$(id -u)" = 0 ] && command -v runuser >/dev/null; then
+  chmod 755 "$tmp"
+  touch "$tmp/repo/new" && chown -R nobody "$tmp/repo"
+  out=$(dry MONITOR_REPOS="$tmp/repo")
+  grep -q '^git_unpushed=warn|1 файлов вне коммита' <<<"$out" && ok "root видит правки в чужом дереве" || bad "чужое дерево" "$(grep '^git_' <<<"$out")"
+  # Команда из настроек чужого репо видит только своё: ни токенов, ни другого содержимого monitoring.env.
+  # shellcheck disable=SC2016
+  printf '#!/usr/bin/env bash\nenv >"%s"\n' "$tmp/leak/env" >"$tmp/fsm.sh" && chmod 755 "$tmp/fsm.sh"
+  mkdir -m 777 "$tmp/leak"
+  runuser -u nobody -- git -C "$tmp/repo" config core.fsmonitor "$tmp/fsm.sh"
+  dry MONITOR_REPOS="$tmp/repo" TELEGRAM_BOT_TOKEN=SECRETMARK >/dev/null
+  [ -s "$tmp/leak/env" ] && ! grep -q SECRETMARK "$tmp/leak/env" && ok "git чужого дерева не видит секретов" || bad "секреты в git" "$(cat "$tmp/leak/env" 2>&1)"
+fi
+
+fresh
+stub df 'echo Use%'
+stub free 'exit 1'
+out=$(dry)
+grep -q '^disk=warn|?%' <<<"$out" && grep -q '^mem=warn|?' <<<"$out" && ok "замера нет — warn, а не ok" || bad "пустой замер" "$(grep -E '^(disk|mem)' <<<"$out")"
+stub sudo 'exec "$@"'
+echo мусор >"$tmp/cert"
+out=$(dry CERT_PATH="$tmp/cert")
+grep -q '^cert=warn|срок сертификата не разобран' <<<"$out" && ok "мусор вместо сертификата — не «0 дн.»" || bad "сертификат" "$(grep '^cert' <<<"$out")"
+
+fresh
+echo 'x=$NOPE_VAR; note after ok жив' >"$tmp/checks/a.sh"
+echo 'if then' >"$tmp/checks/b.sh"
+out=$(dry)
+grep -q '^after=ok' <<<"$out" && grep -q '^plugin:b=warn' <<<"$out" && grep -q '^journal=' <<<"$out" && ok "ошибка в проверке проекта видна и такт не рвёт" || bad "плагины" "$out $(cat "$tmp/err")"
+
+# Такт убит во время отправки: уровень уже в state, тревога ждёт в unsent.
+fresh
+stub alert 'kill -9 "$PPID"'
+run MONITORING_ALERT_CMD="$tmp/stub/alert" >/dev/null 2>&1
+run >/dev/null
+grep -qs 'agent:orphaned' "$tmp/sent" && ok "тревога прерванного такта ушла следующим" || bad "прерванный такт" "$(cat "$tmp/sent" 2>/dev/null)"
+fresh
+(cd "$tmp/cwd" && MONITORING_ENV_FILE="" CHECKS_DIR="$tmp/checks" MONITOR_ENV_FILES="" MONITORING_NO_DB=1 MONITORING_STATE_DIR="$tmp/state" \
+  MONITORING_ALERT_CMD=false AGENT_RUNS_DIRS="$tmp/nope" bash "$HERE/check.sh" --summary >/dev/null 2>&1)
+run >/dev/null
+grep -qs 'agent:orphaned' "$tmp/sent" && ok "недоставленная сводка смену не теряет" || bad "сводка" "$(cat "$tmp/sent" 2>/dev/null)"
+
+fresh
+cat >"$tmp/checks/many.sh" <<'PLUGIN'
+for i in $(seq 40); do note "w$i" warn "длинное значение проверки номер $i, чтобы сообщение не влезло" "команда для разбора номер $i"; done
+for i in $(seq 4); do note "zcrit$i" crit "беда $i"; done
+PLUGIN
+run >/dev/null
+miss=""
+for i in $(seq 40); do grep -qw "w$i" "$tmp/sent" || miss="$miss w$i"; done
+for i in 1 2 3 4; do grep -q "🔴 zcrit$i: беда" "$tmp/sent" || miss="$miss zcrit$i"; done
+[ -z "$miss" ] && [ "$(LC_ALL=C.UTF-8; s=$(cat "$tmp/sent"); echo ${#s})" -le 3900 ] && ok "массовая тревога: crit целиком, остальные названы" || bad "массовая тревога" "нет:$miss"
+
+# Приёмник оставил фонового потомка со своим stderr — такт его не ждёт.
+fresh
+SECONDS=0
+run MONITORING_STATE_SINK='cat >/dev/null; setsid sleep 25 & exit 0' >/dev/null
+[ "$SECONDS" -lt 15 ] && [ -s "$tmp/sent" ] && ok "фоновый потомок приёмника такт не держит" || bad "потомок приёмника" "$SECONDS с"
+
+# Postgres лежит — прежние уровни задач остаются в state, после возврата базы старый провал не новость.
+fresh
+mkdir -p "$tmp/state"
+echo 'job:a=crit' >"$tmp/state/state"
+stub sudo 'exit 2'
+run PATH="$tmp/stub:$PATH" MONITORING_NO_DB= >/dev/null
+grep -q '^job:a=crit$' "$tmp/state/state" && grep -q '^pg=crit$' "$tmp/state/state" && ! grep -q '^jobs_db=' "$tmp/state/state" && ok "база лежит: уровни задач сохранены" || bad "уровни задач" "$(cat "$tmp/state/state")"
+
+fresh
+mkdir -p "$tmp/state"
+SECONDS=0
+exec 8>"$tmp/state/.lock" && flock 8
+run MONITORING_LOCK_WAIT=2 >/dev/null
+[ "$SECONDS" -ge 2 ] && [ -s "$tmp/sent" ] && ok "второй запуск ждёт замок, но тревогу не теряет" || bad "замок" "$SECONDS с"
+exec 8>&-
+
+# Мастер ssh, оставленный приёмником, не держит замок следующего такта.
+fresh
+run MONITORING_STATE_SINK="cat >/dev/null; setsid sleep 30 &" >/dev/null
+SECONDS=0
+run MONITORING_LOCK_WAIT=10 >/dev/null
+[ "$SECONDS" -lt 8 ] && ok "потомок приёмника не держит замок" || bad "замок у потомка" "$SECONDS с"
+
+printf '#!/usr/bin/env bash\necho 1000\n' >"$tmp/stub/id" && chmod +x "$tmp/stub/id"
+PATH="$tmp/stub:$PATH" bash "$HERE/install.sh" --light >/dev/null 2>&1
+rc=$?
+[ "$rc" = 2 ] && ok "install.sh: опечатка в аргументе — отказ" || bad "install.sh --light" "$rc"
 
 [ "$fails" = 0 ] && echo "все тесты прошли" || { echo "провалов: $fails"; exit 1; }

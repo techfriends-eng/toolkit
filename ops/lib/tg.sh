@@ -18,7 +18,7 @@ _tg_secret() { # _tg_secret NAME — значение NAME или содержи
   if [ -n "${!name:-}" ]; then
     printf '%s' "${!name}"
   elif [ -n "${!file_var:-}" ] && [ -r "${!file_var}" ]; then
-    tr -d '\n' <"${!file_var}"
+    tr -d '\r\n' <"${!file_var}"
   else
     echo "tg: не задан ${name} (или ${file_var})" >&2
     return 1
@@ -31,11 +31,20 @@ _tg_url() { # _tg_url METHOD
   printf '%s/bot%s/%s' "${TG_API:-https://api.telegram.org}" "$token" "$1"
 }
 
+_tg_curl() { # _tg_curl URL АРГУМЕНТЫ… — адрес с токеном через stdin: argv виден в ps всем пользователям хоста
+  local url=$1
+  shift
+  url=${url//[$'\r\n']/} # перевод строки начал бы чужую опцию curl
+  url=${url//\\/\\\\}
+  printf 'url = "%s"\n' "${url//\"/\\\"}" | curl -sS -K - "$@"
+}
+
 _tg_result() { # _tg_result JQ_ARGS... — читает ответ из stdin; при ok:false — описание в stderr, код 1
-  local body
+  local body why
   body=$(cat)
   if [ "$(printf '%s' "$body" | jq -r '.ok // false' 2>/dev/null)" != "true" ]; then
-    echo "tg: $(printf '%s' "$body" | jq -r '.description // "ответ не JSON"' 2>/dev/null)" >&2
+    why=$(printf '%s' "$body" | jq -r '.description // empty' 2>/dev/null) || why=""
+    echo "tg: ${why:-ответ не JSON}" >&2
     return 1
   fi
   printf '%s' "$body" | jq -r "$@"
@@ -53,23 +62,25 @@ _tg_thread_args() { # аргументы темы и реплая для curl; �
 
 # tg_send_text TEXT [REPLY_TO] — печатает message_id. TG_PARSE_MODE (например HTML) — по желанию.
 tg_send_text() {
-  local text=$1 reply_to=${2:-} chat url
+  local text=$1 reply_to=${2:-} chat url a
   chat=$(_tg_secret TG_CHAT_ID) || return 1
   url=$(_tg_url sendMessage) || return 1
   local args=(--data-urlencode "chat_id=${chat}" --data-urlencode "text=${text}")
   [ -n "${TG_PARSE_MODE:-}" ] && args+=(--data-urlencode "parse_mode=${TG_PARSE_MODE}")
   while IFS= read -r a; do args+=("$a"); done < <(_tg_thread_args --data-urlencode "$reply_to")
-  curl -sS -m 30 "$url" "${args[@]}" | _tg_result '.result.message_id'
+  _tg_curl "$url" -m 30 "${args[@]}" | _tg_result '.result.message_id'
 }
 
 _tg_send_file() { # _tg_send_file METHOD FIELD PATH CAPTION [REPLY_TO]
-  local method=$1 field=$2 path=$3 caption=$4 reply_to=${5:-} chat url
+  local method=$1 field=$2 path=$3 caption=$4 reply_to=${5:-} chat url a
   chat=$(_tg_secret TG_CHAT_ID) || return 1
   url=$(_tg_url "$method") || return 1
-  local args=(--form-string "chat_id=${chat}" -F "${field}=@${path}" --form-string "caption=${caption}")
+  # Кавычки: «;» и «,» в имени файла curl -F понимает как разделители.
+  path=${path//\\/\\\\}
+  local args=(--form-string "chat_id=${chat}" -F "${field}=@\"${path//\"/\\\"}\"" --form-string "caption=${caption}")
   [ -n "${TG_PARSE_MODE:-}" ] && args+=(--form-string "parse_mode=${TG_PARSE_MODE}")
   while IFS= read -r a; do args+=("$a"); done < <(_tg_thread_args --form-string "$reply_to")
-  curl -sS -m 60 "$url" "${args[@]}" | _tg_result '.result.message_id'
+  _tg_curl "$url" -m 60 "${args[@]}" | _tg_result '.result.message_id'
 }
 
 # tg_send_photo PATH CAPTION [REPLY_TO] — печатает message_id. Telegram пережимает JPEG.
@@ -83,18 +94,20 @@ tg_send_document() { _tg_send_file sendDocument document "$@"; }
 tg_get_updates() {
   local offset=$1 allowed=${2:-'["message"]'} url
   url=$(_tg_url getUpdates) || return 1
-  curl -sS -m 30 "$url" --data-urlencode "offset=${offset}" --data-urlencode "allowed_updates=${allowed}" \
+  _tg_curl "$url" -m 30 --data-urlencode "offset=${offset}" --data-urlencode "allowed_updates=${allowed}" \
     | _tg_result -c '.result'
 }
 
 # tg_delete_messages ID [ID...] — до 100 id за вызов; печатает true/false. Уборка, а не критичный
 # шаг: отказ Telegram не превращается в ошибку скрипта.
 tg_delete_messages() {
-  local ids chat url
+  local ids chat url out
   ids=$(printf '%s\n' "$@" | jq -R 'select(length>0) | tonumber' | jq -s -c '.[0:100]')
   [ "$ids" = "[]" ] && { echo false; return 0; }
   chat=$(_tg_secret TG_CHAT_ID) || return 1
   url=$(_tg_url deleteMessages) || return 1
-  curl -sS -m 30 "$url" --data-urlencode "chat_id=${chat}" --data-urlencode "message_ids=${ids}" \
-    | jq -r '.ok // false'
+  # Сбой сети и HTML вместо JSON — тоже false: под set -e и pipefail уборка не должна ронять скрипт.
+  out=$(_tg_curl "$url" -m 30 --data-urlencode "chat_id=${chat}" --data-urlencode "message_ids=${ids}" \
+    | jq -r '.ok // false' 2>/dev/null) || out=false
+  echo "${out:-false}"
 }

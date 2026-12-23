@@ -12,6 +12,8 @@ mkdir -p "$TMP/bin"
 cat >"$TMP/bin/curl" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$CURL_ARGS"
+case " $* " in *" -K - "*) cat >"$CURL_ARGS.conf" ;; esac
+[ -z "${CURL_RC:-}" ] || exit "$CURL_RC"
 cat "$CURL_REPLY"
 SH
 chmod +x "$TMP/bin/curl"
@@ -30,13 +32,32 @@ reply '{"ok":true,"result":{"message_id":42}}'
 unset TG_THREAD_ID
 [ "$(tg_send_text 'привет')" = 42 ] && ok "send_text печатает message_id" || bad "send_text message_id"
 grep -q message_thread_id "$CURL_ARGS" && bad "General: тема не должна передаваться" || ok "General: тема не передаётся"
-args_have "https://api.telegram.org/botT/sendMessage" && ok "URL метода" || bad "URL метода"
+url_is() { [ "$(cat "$CURL_ARGS.conf")" = "url = \"$1\"" ] && ! grep -q '/bot' "$CURL_ARGS"; }
+url_is "https://api.telegram.org/botT/sendMessage" && ok "URL метода" || bad "URL метода"
+
+TG_TOKEN=$'T\nurl = "x' tg_send_text x >/dev/null
+[ "$(wc -l <"$CURL_ARGS.conf")" = 1 ] && ok "перевод строки в токене не начинает опцию curl" || bad "токен с переводом строки"
 
 TG_THREAD_ID=620 tg_send_text 'x' 7 >/dev/null
 args_have "message_thread_id=620" && args_have "reply_to_message_id=7" && ok "тема и реплай" || bad "тема и реплай"
 
 tg_send_photo /etc/hosts '@не файл' >/dev/null
 args_have "--form-string" && args_have "caption=@не файл" && ok "подпись с @ — через --form-string" || bad "подпись с @"
+
+a=моё
+tg_send_photo '/tmp/a;b,"c".png' x >/dev/null
+tg_send_text x 7 >/dev/null
+[ "$a" = моё ] && ok "переменная a вызывающего цела" || bad "переменная a: $a"
+tg_send_photo '/tmp/a;b,"c".png' x >/dev/null
+args_have 'photo=@"/tmp/a;b,\"c\".png"' && ok "имя файла с ; и , в кавычках" || bad "имя файла"
+
+reply '<html>502</html>'
+tg_send_text x 2>"$TMP/err" || true
+grep -q 'ответ не JSON' "$TMP/err" && ok "HTML вместо JSON назван" || bad "HTML вместо JSON: $(cat "$TMP/err")"
+[ "$(tg_delete_messages 1; echo "rc=$?")" = $'false\nrc=0' ] && ok "удаление: HTML — false без ошибки" || bad "удаление: HTML"
+export CURL_RC=7
+[ "$(tg_delete_messages 1; echo "rc=$?")" = $'false\nrc=0' ] && ok "удаление: сеть лежит — false без ошибки" || bad "удаление: сеть"
+unset CURL_RC
 
 reply '{"ok":false,"description":"Bad Request: message thread not found"}'
 if out=$(tg_send_text 'x' 2>"$TMP/err"); then bad "ошибка Telegram должна давать код 1 (вывод: $out)"; else ok "ошибка Telegram — код 1"; fi
@@ -47,7 +68,7 @@ printf 'FROMFILE\n' >"$TMP/token"
 export TG_TOKEN_FILE="$TMP/token"
 reply '{"ok":true,"result":[]}'
 [ "$(tg_get_updates 5)" = "[]" ] && ok "get_updates печатает массив" || bad "get_updates"
-args_have "https://api.telegram.org/botFROMFILE/getUpdates" && ok "токен из TG_TOKEN_FILE без перевода строки" || bad "токен из файла"
+url_is "https://api.telegram.org/botFROMFILE/getUpdates" && ok "токен из TG_TOKEN_FILE без перевода строки" || bad "токен из файла"
 
 reply '{"ok":true,"result":true}'
 tg_delete_messages $(seq 1 150) >/dev/null

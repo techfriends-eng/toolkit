@@ -10,8 +10,9 @@
 set -uo pipefail
 
 # MONITORING_DB и MONITOR_NAME — из /etc/monitoring.env (ubuntu в группе monitoring, файл ему читаем).
+ENV_FILE=${MONITORING_ENV_FILE-/etc/monitoring.env}
 # shellcheck source=/dev/null
-[ -r /etc/monitoring.env ] && . /etc/monitoring.env
+[ -n "$ENV_FILE" ] && [ -r "$ENV_FILE" ] && . "$ENV_FILE"
 # База с job_runs и job_schedule. На auto08 это stackradar; на новом хосте — своя.
 DB="${MONITORING_DB:-stackradar}"
 
@@ -32,7 +33,10 @@ START=$(date +%s)
 CODE=$?
 DUR=$(( $(date +%s) - START ))
 
-sudo -u postgres psql -qtAX -d "$DB" >/dev/null 2>&1 <<SQL
+# С пределом: зависший Postgres не должен ни задержать тревогу, ни копить процессы cron.
+psql_db() { timeout -k 5 "${MONITORING_DB_TIMEOUT:-20}" sudo -u postgres psql -qtAX -d "$DB" "$@" 2>/dev/null; }
+
+RUN_ID=$(psql_db <<SQL
 create table if not exists job_runs (
   id bigserial primary key,
   job text not null,
@@ -43,47 +47,48 @@ create table if not exists job_runs (
 );
 create index if not exists job_runs_job_idx on job_runs (job, finished_at desc);
 insert into job_runs (job, started_at, duration_s, exit_code)
-values ('${NAME//\'/}', to_timestamp($START), $DUR, $CODE);
+values ('${NAME//\'/}', to_timestamp($START), $DUR, $CODE)
+returning id;
 SQL
+)
+[[ $RUN_ID =~ ^[0-9]+$ ]] || RUN_ID=""
 
 # Повторную тревогу об одной и той же падающей задаче шлём не чаще, чем раз в
 # ALERT_REPEAT_HOURS. Ночь из восьми одинаковых сообщений про pick_poll ничего
 # не добавила к первому: состояние не менялось, а лента тревог обесценилась.
 REPEAT_H="${ALERT_REPEAT_HOURS:-6}"
+# Считается доставленная тревога, а не сами провалы: ежечасный провал продлевал бы глушение вечно, и повтора не было бы.
 should_alert() {
   [ "$CODE" -eq 0 ] && return 1
   local recent
-  # Прогон с недоставленной тревогой не считается: иначе он глушил бы следующие. Через to_jsonb, потому что
-  # колонки alert_failed может ещё не быть (ставит job_schedule.sql).
-  recent=$(sudo -u postgres psql -qtAX -d "$DB" -c \
+  # Через to_jsonb: колонки alert_sent_at может ещё не быть (ставит job_schedule.sql) — тогда не глушим.
+  recent=$(psql_db -c \
     "select count(*) from job_runs j
-      where job = '${NAME//\'/}' and exit_code <> 0
-        and to_jsonb(j) ->> 'alert_failed' is distinct from 'true'
-        and finished_at > now() - interval '${REPEAT_H} hours'" 2>/dev/null | tr -d ' ')
-  # только что записанный прогон уже в таблице, поэтому порог не 0, а 1
-  [ "${recent:-1}" -le 1 ]
+      where job = '${NAME//\'/}'
+        and (to_jsonb(j) ->> 'alert_sent_at')::timestamptz > now() - interval '${REPEAT_H} hours'" | tr -d ' ')
+  [ "${recent:-0}" = 0 ]
 }
 
 if should_alert; then
   TAIL=$(tail -c 1200 "$TMP")
-  "${MONITORING_ALERT_CMD:-/opt/monitoring/alert.sh}" "" "🔴 Задача ${NAME} упала (код ${CODE}, ${DUR} с)
+  if "${MONITORING_ALERT_CMD:-/opt/monitoring/alert.sh}" "" "🔴 Задача ${NAME} упала (код ${CODE}, ${DUR} с)
 хост: ${MONITOR_NAME:-$(hostname)}
 
 ${TAIL}
 
 Разбор: sudo -u postgres psql -d ${DB} -c \"select * from job_runs where job='${NAME}' order by id desc limit 5\"
-Повторные тревоги по этой задаче заглушены на ${REPEAT_H} ч." ||
-    sudo -u postgres psql -qtAX -d "$DB" >/dev/null 2>&1 <<SQL
+Повторные тревоги по этой задаче заглушены на ${REPEAT_H} ч." && [ -n "$RUN_ID" ]; then
+    psql_db >/dev/null <<SQL
 set client_min_messages = warning;
 set lock_timeout = '5s';
 do \$\$ begin
-  if not exists (select 1 from pg_attribute where attrelid = 'job_runs'::regclass and attname = 'alert_failed') then
-    alter table job_runs add column alert_failed boolean;
+  if not exists (select 1 from pg_attribute where attrelid = 'job_runs'::regclass and attname = 'alert_sent_at') then
+    alter table job_runs add column alert_sent_at timestamptz;
   end if;
 end \$\$;
-update job_runs set alert_failed = true
- where id = (select max(id) from job_runs where job = '${NAME//\'/}' and started_at = to_timestamp($START));
+update job_runs set alert_sent_at = now() where id = $RUN_ID;
 SQL
+  fi
 fi
 
 exit "$CODE"

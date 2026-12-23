@@ -5,4 +5,6 @@ After=network-online.target
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/monitoring.env
+# Больше самого долгого такта: зависшая проверка не должна остановить таймер навсегда.
+TimeoutStartSec=10min
 ExecStart=/opt/monitoring/check.sh

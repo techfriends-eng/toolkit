@@ -28,6 +28,7 @@
 #   EC2_IDLE_WATCH — забытый включённым инстанс EC2, см. ec2idle.sh
 #   HOSTLOAD_OFF, HOSTLOAD_REMOTE — нагрузка по часам для графика (health.host_load), см. hostload.sh
 #   PSI_MEM_*, PSI_IO_*, SWAP_*, LOAD_*, PRESSURE_OFF — перегрузка хоста, см. pressure.sh
+#   MONITORING_DB_TIMEOUT — предел одного запроса к Postgres, секунд (20)
 #   TG_POLLERS — Telegram-поллеры, см. tgpoll.sh;  FEEDS_DB — доля упавших лент, см. feeds.sh
 set -uo pipefail
 # MONITORING_ENV_FILE="" (пусто) отключает чтение env хоста — для тестов; без двоеточия, чтобы пустое значение работало.
@@ -60,6 +61,8 @@ note() { # имя severity значение подсказка
 
 grade() { # значение порог_warn порог_crit -> ok|warn|crit (больше = хуже)
   local v=$1 w=$2 c=$3
+  # Пусто или не число — замера нет, а не «норма».
+  [[ $v =~ ^-?[0-9]+$ ]] || { echo warn; return; }
   if [ "$v" -ge "$c" ] 2>/dev/null; then
     echo crit
   elif [ "$v" -ge "$w" ] 2>/dev/null; then
@@ -69,6 +72,7 @@ grade() { # значение порог_warn порог_crit -> ok|warn|crit (б
 
 grade_low() { # значение порог_warn порог_crit -> ok|warn|crit (меньше = хуже)
   local v=$1 w=$2 c=$3
+  [[ $v =~ ^-?[0-9]+$ ]] || { echo warn; return; }
   if [ "$v" -le "$c" ] 2>/dev/null; then
     echo crit
   elif [ "$v" -le "$w" ] 2>/dev/null; then
@@ -76,7 +80,13 @@ grade_low() { # значение порог_warn порог_crit -> ok|warn|crit
   else echo ok; fi
 }
 
-psql_db() { sudo -u postgres psql -qtAX -d "$DB" "$@"; }
+# С пределом: зависший Postgres или чужая блокировка не должны остановить такт раньше тревоги. Не ответил на
+# select 1 — остальные запросы такта не ждут каждый свой предел, а сразу отказывают.
+PG_DOWN=""
+psql_db() {
+  [ -z "$PG_DOWN" ] || return 1
+  timeout -k 5 "${MONITORING_DB_TIMEOUT:-20}" sudo -u postgres psql -qtAX -d "$DB" "$@"
+}
 
 # --- юниты, которые обязаны быть активны -------------------------------------
 for u in ${MONITOR_UNITS:-}; do
@@ -89,11 +99,11 @@ done
 
 # --- диск --------------------------------------------------------------------
 disk=$(df --output=pcent / | tail -1 | tr -dc '0-9')
-note disk "$(grade "$disk" 75 88)" "${disk}%" "du -xh --max-depth=2 / | sort -h | tail -20"
+note disk "$(grade "$disk" 75 88)" "${disk:-?}%" "du -xh --max-depth=2 / | sort -h | tail -20"
 
 # --- память ------------------------------------------------------------------
 mem=$(free -m | awk '/^Mem:/{print $7}')
-note mem "$(grade_low "$mem" 300 120)" "${mem} МБ доступно" "ps aux --sort=-%mem | head"
+note mem "$(grade_low "$mem" 300 120)" "${mem:-?} МБ доступно" "ps aux --sort=-%mem | head"
 
 # --- перегрузка: давление памяти и диска, подкачка, нагрузка ------------------
 # shellcheck source=/dev/null  # рядом с check.sh
@@ -108,6 +118,7 @@ if [ -z "$NO_DB" ]; then
     t=$(($(date +%s) - t0))
     note pg "$(grade "$t" 2 8)" "select 1 за ${t} с"
   else
+    PG_DOWN=1
     note pg crit "нет соединения" "sudo systemctl status postgresql --no-pager"
   fi
 
@@ -123,8 +134,13 @@ left=""
 if [ -n "${CERT_PATH:-}" ]; then
   if [ -r "$CERT_PATH" ] || sudo test -r "$CERT_PATH"; then
     end=$(sudo openssl x509 -enddate -noout -in "$CERT_PATH" 2>/dev/null | cut -d= -f2)
-    left=$((($(date -d "$end" +%s) - $(date +%s)) / 86400))
-    note cert "$(grade_low "$left" 21 7)" "${left} дн." "sudo certbot renew --dry-run"
+    # date -d "" — это сегодняшняя полночь: неразобранный файл выглядел бы истёкшим сертификатом.
+    if [ -n "$end" ] && end=$(date -d "$end" +%s 2>/dev/null); then
+      left=$(((end - $(date +%s)) / 86400))
+      note cert "$(grade_low "$left" 21 7)" "${left} дн." "sudo certbot renew --dry-run"
+    else
+      note cert warn "срок сертификата не разобран" "sudo openssl x509 -enddate -noout -in $CERT_PATH"
+    fi
   else
     note cert warn "файл сертификата не прочитан"
   fi
@@ -134,7 +150,7 @@ fi
 code=""
 if [ -n "${CONSOLE_URL:-}" ]; then
   expect="${CONSOLE_EXPECT:-401}"
-  code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$CONSOLE_URL" || echo 000)
+  code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$CONSOLE_URL") || code=000 # 000 curl печатает и сам
   if [ "$code" = "$expect" ]; then
     note console ok "$code (ожидаемый ответ)"
   elif [ "$code" = "000" ]; then
@@ -206,9 +222,33 @@ unpushed_total=0
 unpushed_where=""
 dirty_total=0
 dirty_where=""
+unread_where=""
+# Root в чужом дереве получает «dubious ownership», поэтому git идёт от владельца. safe.directory для root не
+# ставим: git исполнил бы от root команды из настроек чужого репо.
+repo_git() { # репо аргументы git…
+  local repo=$1 owner home
+  local -a as=()
+  shift
+  if [ "$(id -u)" = 0 ] && command -v runuser >/dev/null 2>&1; then
+    owner=$(stat -c %U "$repo" 2>/dev/null)
+    case "$owner" in
+      '' | root | UNKNOWN) ;;
+      *)
+        home=$(getent passwd "$owner" | cut -d: -f6)
+        # env -i: иначе токены из /etc/monitoring.env достались бы владельцу дерева через настройки его git.
+        as=(runuser -u "$owner" -- env -i HOME="${home:-/}" PATH="$PATH")
+        ;;
+    esac
+  fi
+  timeout -k 5 30 "${as[@]}" git --no-optional-locks -C "$repo" "$@" 2>/dev/null
+}
 for repo in ${MONITOR_REPOS:-}; do
-  [ -d "$repo/.git" ] || continue
-  n=$(git -C "$repo" rev-list --count '@{u}..HEAD' 2>/dev/null || echo 0)
+  # Опечатка в пути и отказ git — «не прочитано», а не «чисто». У worktree .git — файл.
+  if [ ! -e "$repo/.git" ] || ! st=$(repo_git "$repo" status --porcelain); then
+    unread_where="$unread_where $repo"
+    continue
+  fi
+  n=$(repo_git "$repo" rev-list --count '@{u}..HEAD' || echo 0)
   n=${n:-0}
   if [ "$n" -gt 0 ] 2>/dev/null; then
     unpushed_total=$((unpushed_total + n))
@@ -216,7 +256,7 @@ for repo in ${MONITOR_REPOS:-}; do
   fi
   # --porcelain считает и изменённые отслеживаемые, и новые файлы; игнорируемое
   # (сборка, node_modules) сюда не попадает - его прячет .gitignore.
-  d=$(git -C "$repo" status --porcelain 2>/dev/null | grep -c . || true)
+  d=$(grep -c . <<<"$st" || true)
   d=${d:-0}
   if [ "$d" -gt 0 ] 2>/dev/null; then
     dirty_total=$((dirty_total + d))
@@ -224,7 +264,7 @@ for repo in ${MONITOR_REPOS:-}; do
   fi
 done
 if [ -n "${MONITOR_REPOS:-}" ]; then
-  if [ "$unpushed_total" -eq 0 ] && [ "$dirty_total" -eq 0 ]; then
+  if [ "$unpushed_total" -eq 0 ] && [ "$dirty_total" -eq 0 ] && [ -z "$unread_where" ]; then
     note git_unpushed ok "всё отправлено, деревья чистые"
   else
     msg=""
@@ -233,6 +273,7 @@ if [ -n "${MONITOR_REPOS:-}" ]; then
       [ -n "$msg" ] && msg="$msg; "
       msg="$msg$dirty_total файлов вне коммита -$dirty_where"
     fi
+    [ -z "$unread_where" ] || msg="${msg:+$msg; }git не прочитал:$unread_where"
     note git_unpushed warn "$msg" \
       "git -C <репо> status -sb; git -C <репо> log --oneline @{u}..HEAD"
   fi
@@ -241,8 +282,15 @@ fi
 # --- проверки проектов -------------------------------------------------------
 for plugin in "$CHECKS_DIR"/*.sh; do
   [ -r "$plugin" ] || continue
+  if ! plugin_err=$(bash -n "$plugin" 2>&1); then
+    note "plugin:$(basename "$plugin" .sh)" warn "проверки проекта не выполнены: ${plugin_err:0:200}" "bash -n $plugin"
+    continue
+  fi
+  # Без set -u: незаданная переменная в чужом файле оборвала бы весь check.sh до тревог.
+  set +u
   # shellcheck source=/dev/null
   . "$plugin"
+  set -u
 done
 
 # --- ошибки в журнале за час -------------------------------------------------
@@ -262,7 +310,11 @@ fi
 [ -d "$STATE_DIR" ] || install -d -m 755 "$STATE_DIR" # не под umask ручного запуска: каталог читает надзор
 # Время файла state — отметка «уровни посчитаны и записаны»: по нему надзор (bds-overseer) решает, жив ли мониторинг.
 # До записи файл не трогать: такт, который каждый раз срывается раньше, выглядел бы живым.
-changed=""
+# Ручной запуск рядом с тактом таймера перемешал бы state и unsent. Замок не дался — идём без него: повтор лучше тишины.
+if command -v flock >/dev/null 2>&1 && exec 9>"$STATE_DIR/.lock"; then
+  flock -w "${MONITORING_LOCK_WAIT:-60}" 9 || logger -t monitoring "${NAME}: замок $STATE_DIR/.lock занят, такт идёт без него"
+fi
+lines_crit=() lines_warn=() keys_crit=() keys_warn=()
 shadowed() { # ключ -> 0, если он под шаблоном MONITOR_SHADOW
   local pat
   local -a pats
@@ -272,7 +324,8 @@ shadowed() { # ключ -> 0, если он под шаблоном MONITOR_SHAD
   for pat in "${pats[@]}"; do case "$1" in $pat) return 0 ;; esac; done
   return 1
 }
-for k in "${!SEV[@]}"; do
+while IFS= read -r k; do
+  [ -n "$k" ] || continue
   prev=$(grep -m1 "^$k=" "$STATE" 2>/dev/null | cut -d= -f2)
   cur=${SEV[$k]}
   [ "$prev" = "$cur" ] && continue
@@ -287,10 +340,43 @@ for k in "${!SEV[@]}"; do
     line="${icon} ${k}: ${VAL[$k]}"
     [ -n "${HINT[$k]}" ] && line="${line}
     → ${HINT[$k]}"
+    if [ "$cur" = crit ]; then
+      lines_crit+=("$line") keys_crit+=("$icon $k")
+    else
+      lines_warn+=("$line") keys_warn+=("$icon $k")
+    fi
+  fi
+done < <(printf '%s\n' "${!SEV[@]}" | sort)
+# Сначала crit. Сообщение Telegram ограничено: что не вошло целиком, перечисляется ключами, а не пропадает.
+lines=(${lines_crit[@]+"${lines_crit[@]}"} ${lines_warn[@]+"${lines_warn[@]}"})
+keys=(${keys_crit[@]+"${keys_crit[@]}"} ${keys_warn[@]+"${keys_warn[@]}"})
+changed="" rest=""
+for i in "${!lines[@]}"; do
+  if [ -z "$rest" ] && { [ -z "$changed" ] || [ $((${#changed} + ${#lines[i]})) -le 1800 ]; }; then
     changed="${changed}
-${line}"
+${lines[i]}"
+  else
+    rest="${rest:+$rest, }${keys[i]}"
   fi
 done
+[ -z "$rest" ] || changed="${changed}
+Ещё не в норме (подробно — check.sh --summary): ${rest}"
+
+# Недоставленное ждёт в файле, а не в state: откат уровня в state надзор принял бы за новую смену.
+UNSENT="$STATE_DIR/unsent"
+# Последние строки, до 20 и до 1800 байт: сообщение Telegram ограничено, а пропуск должен быть виден.
+unsent=$(awk -v state="$STATE" 'NF { l[++n] = $0 }
+  END {
+    # Новейшая строка входит всегда; половину буквы на срезе уберёт alert.sh.
+    if (length(l[n]) > 1200) l[n] = substr(l[n], 1, 1200) "… (обрезано)"
+    for (i = n; i > 0 && n - i < 20 && (size += length(l[i]) + 1) <= 1800; i--) out = "\n" l[i] out
+    if (i > 0) out = "\n(ещё строк: " i ", текущие уровни — " state ")" out
+    printf "%s", out
+  }' "$UNSENT" 2>/dev/null)
+# Раньше state: такт, прерванный между записью уровня и отправкой, иначе потерял бы тревогу. Снимается после доставки.
+[ -z "$changed" ] || printf '\n[%s]%s' "$(date '+%d.%m %H:%M')" "$changed" >>"$UNSENT"
+# Задачи не прочитаны — их прежние уровни остаются: иначе старый провал после простоя базы пришёл бы как новый.
+jobs_kept() { [ -z "${JOBS_UNREAD:-}" ] || grep '^job:' "$STATE" 2>/dev/null || true; }
 # Замена целиком: на полном диске `sort -o` обрезал бы прежний файл, и пустое состояние получило бы свежее время.
 # Имя с pid: ручной запуск рядом с таймером не забирает чужой файл. Права явно: state читает надзор под своим
 # пользователем, а umask ручного запуска бывает 077.
@@ -298,7 +384,7 @@ state_saved=1 state_alert=""
 state_new="$STATE_DIR/state.new.$$"
 STATE_FAILED="${MONITORING_RUN_DIR:-/run}/monitoring-state-failed"
 find "$STATE_DIR" -maxdepth 1 -name 'state.new*' -mmin +60 -delete 2>/dev/null # остатки убитых тактов
-if { for k in "${!SEV[@]}"; do echo "$k=${SEV[$k]}"; done | sort >"$state_new" &&
+if { { for k in "${!SEV[@]}"; do echo "$k=${SEV[$k]}"; done; jobs_kept; } | sort >"$state_new" &&
   chmod 644 "$state_new" && mv -f "$state_new" "$STATE"; }; then
   rm -f "$STATE_FAILED"
 else
@@ -309,9 +395,10 @@ else
   # Раз в 6 часов, а не каждый такт. Отметка в /run (диск состояния сейчас не пишется) и ставится после доставки.
   if [ -z "$(find "$STATE_FAILED" -mmin -360 2>/dev/null)" ]; then
     state_alert=1
-    changed="${changed}
+    state_line="
 🔴 state: состояние проверок не записано, надзор видит прежнее
     → df -h ${STATE_DIR}"
+    changed="${changed}${state_line}"
   fi
 fi
 
@@ -332,7 +419,7 @@ do \$\$ begin
     (select pg_get_userbyid(datdba) from pg_database where datname = current_database()));
 end \$\$;
 insert into host_checks (worst, disk_pct, mem_avail_mb, ingest_age_h, cert_days_left, console_code, journal_errors)
-values ('$worst', $disk, $mem, ${ingest_age_h:-null}, ${left:-null}, '${code}', $errs);
+values ('$worst', ${disk:-null}, ${mem:-null}, ${ingest_age_h:-null}, ${left:-null}, '${code}', $errs);
 SQL
 
 # Нагрузка по часам уходит тем же вызовом из файла прошлого такта: сбор идёт последним (ниже), тревоги его не ждут.
@@ -345,7 +432,7 @@ SQL
 if [ -n "${MONITORING_STATE_SINK:-}" ] && [ "$state_saved" = 1 ]; then
   # shellcheck source=/dev/null  # рядом с check.sh
   . "$(dirname "$0")/statesink.sh"
-  if ! sink_err=$(state_sink_push "${MONITORING_HOST:-$NAME}" "$STATE" "$(hostload_sql "$STATE_DIR/hostload")" 2>&1); then
+  if ! sink_err=$(state_sink_push "${MONITORING_HOST:-$NAME}" "$STATE" "$(hostload_sql "$STATE_DIR/hostload")" 2>&1 9>&-); then
     logger -t monitoring "${NAME}: состояние или нагрузка не выгружены в health.check_state, host_load: ${sink_err:0:300}"
   fi
 fi
@@ -353,29 +440,17 @@ fi
 # --- отправка ----------------------------------------------------------------
 if [ "$SUMMARY_MODE" = 1 ]; then
   body=$(render_summary)
-  "$ALERT_CMD" "" "$body"
-else
-  # Недоставленное ждёт в файле, а не в state: откат уровня в state надзор принял бы за новую смену.
-  UNSENT="$STATE_DIR/unsent"
-  # Последние строки, до 20 и до 1800 байт: сообщение Telegram ограничено, а пропуск должен быть виден.
-  unsent=$(awk -v state="$STATE" 'NF { l[++n] = $0 }
-    END {
-      # Новейшая строка входит всегда; половину буквы на срезе уберёт alert.sh.
-      if (length(l[n]) > 1200) l[n] = substr(l[n], 1, 1200) "… (обрезано)"
-      for (i = n; i > 0 && n - i < 20 && (size += length(l[i]) + 1) <= 1800; i--) out = "\n" l[i] out
-      if (i > 0) out = "\n(ещё строк: " i ", текущие уровни — " state ")" out
-      printf "%s", out
-    }' "$UNSENT" 2>/dev/null)
-  if [ -n "$changed$unsent" ]; then
-    if "$ALERT_CMD" "" "Состояние ${NAME} изменилось:${changed}${unsent:+
-Раньше, не было доставлено:${unsent}}"; then
-      rm -f "$UNSENT"
-    elif [ -n "$changed" ]; then
-      # Не доставлено и в очередь не легло (тот же полный диск) — тревогу о state повторит следующий такт.
-      printf '\n[%s]%s' "$(date '+%d.%m %H:%M')" "$changed" >>"$UNSENT" || state_alert=""
-    fi
-    [ -z "$state_alert" ] || touch "$STATE_FAILED" 2>/dev/null
+  # В сводке текущие проблемы целиком: доставлена — ждать в unsent больше нечему.
+  "$ALERT_CMD" "" "$body" 9>&- && rm -f "$UNSENT"
+elif [ -n "$changed$unsent" ]; then
+  if "$ALERT_CMD" "" "Состояние ${NAME} изменилось:${changed}${unsent:+
+Раньше, не было доставлено:${unsent}}" 9>&-; then
+    rm -f "$UNSENT"
+  elif [ -n "$state_alert" ]; then
+    # Остальное уже в unsent. Не легло и это (тот же полный диск) — тревогу о state повторит следующий такт.
+    printf '\n[%s]%s' "$(date '+%d.%m %H:%M')" "$state_line" >>"$UNSENT" || state_alert=""
   fi
+  [ -z "$state_alert" ] || touch "$STATE_FAILED" 2>/dev/null
 fi
 
 # --- внешний свидетель -------------------------------------------------------
@@ -391,5 +466,6 @@ fi
 echo "worst=$worst disk=${disk}% mem=${mem}MB ingest=${ingest_age_h:-?}h cert=${left:-?}d console=${code:-?} errs=$errs"
 
 # --- нагрузка по часам --------------------------------------------------------
+exec 9>&-
 # Строго последней, после тревог и пинга: зависший sadf или удалённый хост их не задержит. Файл $STATE_DIR/hostload.
 hostload_check

@@ -18,7 +18,8 @@
 
 summary_group_of() { # имя проверки -> название группы
   local k=$1 spec name pats pat
-  local IFS=';'
+  local IFS=';' -
+  set -f # шаблон pick_* не должен раскрыться именами файлов рабочего каталога
   for spec in ${MONITOR_GROUPS:-}; do
     name=${spec%%=*}
     pats=${spec#*=}
@@ -30,7 +31,7 @@ summary_group_of() { # имя проверки -> название группы
     IFS=';'
   done
   case $k in
-    unit:* | pg | console) echo "⚙️ Сервисы" ;;
+    unit:* | pg | jobs_db | console) echo "⚙️ Сервисы" ;;
     job:*) echo "⏱ Джобы" ;;
     disk | mem | psi_mem | psi_io | swap | load | cert | journal | git_unpushed) echo "🖥 Сервер" ;;
     *) echo "🧩 Прочее" ;;
@@ -63,6 +64,8 @@ summary_uptime() { # секунды -> «6д 23ч» / «5ч 12м»
 }
 
 render_summary() {
+  local -
+  set -f
   local k sev icon g n_ok=0 n_warn=0 n_crit=0 total=0
   local up problems=""
   local -A LINE
