@@ -10,6 +10,7 @@
  * - Исключение — коды из `throwOn`: `ChatHttpError` с кодом и текстом провайдера. Нужно, когда отказ не
  *   случайный и запасной путь бессмыслен: 402 OpenRouter — кончился баланс, 401/403 — ключ. Без `throwOn`
  *   поведение прежнее, код и начало тела ответа видны в логе.
+ * - Пустой ответ — тоже `null`, но он оплачен (рассуждение съело maxTokens). Расход отдаёт `onEmpty`.
  */
 
 export type ChatCache = {
@@ -130,6 +131,11 @@ export function createChat(opts: {
    * Повторов на них нет. По умолчанию пусто — прежнее поведение.
    */
   throwOn?: readonly number[];
+  /**
+   * Модель ответила пустым текстом: вызов вернёт `null`, но токены оплачены. Сюда приходит расход (`text` пустой),
+   * его пишут в журнал с `ok: false`. Сбой обработчика вызов не роняет.
+   */
+  onEmpty?: (res: ChatResult, req: ChatRequest) => void | Promise<void>;
 }): ChatClient {
   const doFetch = opts.fetch ?? fetch;
   const attempts = opts.attempts ?? 3;
@@ -197,22 +203,28 @@ export function createChat(opts: {
     const payload = (await res.json()) as Payload;
     const choice = payload.choices?.[0];
     const text = choice?.message?.content?.trim();
-    if (!text) return { result: null, retry: false };
     const u = payload.usage ?? {};
-    return {
-      result: {
-        text,
-        model: payload.model || req.model,
-        finishReason: choice?.finish_reason ?? "stop",
-        usage: {
-          promptTokens: u.prompt_tokens ?? 0,
-          completionTokens: u.completion_tokens ?? 0,
-          reasoningTokens: u.completion_tokens_details?.reasoning_tokens ?? 0,
-          costUsd: usageCostUsd(u),
-        },
+    const result: ChatResult = {
+      text: text ?? "",
+      model: payload.model || req.model,
+      finishReason: choice?.finish_reason ?? "stop",
+      usage: {
+        promptTokens: u.prompt_tokens ?? 0,
+        completionTokens: u.completion_tokens ?? 0,
+        reasoningTokens: u.completion_tokens_details?.reasoning_tokens ?? 0,
+        costUsd: usageCostUsd(u),
       },
-      retry: false,
     };
+    if (text) return { result, retry: false };
+    log(
+      `empty answer: finish=${result.finishReason} tokens=${result.usage.completionTokens} cost=$${result.usage.costUsd}`,
+    );
+    try {
+      await opts.onEmpty?.(result, req);
+    } catch (err) {
+      log(`onEmpty failed: ${(err as Error).message}`);
+    }
+    return { result: null, retry: false };
   }
 
   async function run(req: ChatRequest): Promise<ChatResult | null> {
