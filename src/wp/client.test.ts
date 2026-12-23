@@ -6,13 +6,13 @@ import { createWp, WpError } from "./client.ts";
 
 const creds = { username: "u", appPassword: "aaaa bbbb" };
 
-function fakeFetch(responses: { status: number; body: unknown }[]) {
+function fakeFetch(responses: { status: number; body?: unknown; text?: string }[]) {
   const calls: { url: string; init: RequestInit }[] = [];
   let n = 0;
   const impl = (async (url: string, init: RequestInit) => {
     calls.push({ url, init });
     const r = responses[n++] ?? { status: 200, body: [] };
-    return new Response(JSON.stringify(r.body), { status: r.status });
+    return new Response(r.text ?? JSON.stringify(r.body), { status: r.status });
   }) as unknown as typeof fetch;
   return { impl, calls };
 }
@@ -209,6 +209,52 @@ test("matchCategories: корневая первой, подрубрики по 
   });
   assert.deepEqual(ids, [1, 10, 11]);
   assert.equal("Authorization" in (f.calls[0].init.headers as Record<string, string>), false);
+});
+
+test("matchCategories: рубрики дальше первой сотни и имена с сущностями", async () => {
+  const filler = Array.from({ length: 100 }, (_, i) => ({
+    id: 1000 + i,
+    name: `нет${i}`,
+    link: "L",
+  }));
+  const f = fakeFetch([
+    { status: 200, body: filler },
+    { status: 200, body: [{ id: 7, name: "R&amp;D", link: "L" }, ...filler.slice(1)] },
+    { status: 400, body: { code: "rest_post_invalid_page_number" } },
+  ]);
+  const ids = await createWp({ baseUrl: "https://x", fetch: f.impl }).matchCategories(
+    "Отдел R&D и Kafka",
+    { rootId: 1, linkPattern: /L/ },
+  );
+  assert.deepEqual(ids, [1, 7]);
+  assert.deepEqual(
+    f.calls.map((c) => new URL(c.url).searchParams.get("page")),
+    ["1", "2", "3"],
+  );
+});
+
+test("matchCategories: сбой на второй странице — только корневая, в каком бы виде он ни пришёл", async () => {
+  const full = Array.from({ length: 100 }, (_, i) => ({ id: i + 2, name: "Kafka", link: "L" }));
+  for (const second of [
+    { status: 503, body: { code: "maintenance" } },
+    { status: 502, text: "<html>Bad Gateway</html>" },
+  ]) {
+    const f = fakeFetch([{ status: 200, body: full }, second]);
+    const wp = createWp({ baseUrl: "https://x", fetch: f.impl });
+    assert.deepEqual(await wp.matchCategories("Kafka", { rootId: 1, linkPattern: /L/ }), [1]);
+  }
+});
+
+test("matchCategories: сервер не смотрит на page — чтение кончается, повторов в ответе нет", async () => {
+  const full = Array.from({ length: 100 }, (_, i) => ({
+    id: i + 2,
+    name: i ? `нет${i}` : "Kafka",
+    link: "L",
+  }));
+  const f = fakeFetch(Array.from({ length: 60 }, () => ({ status: 200, body: full })));
+  const wp = createWp({ baseUrl: "https://x", fetch: f.impl });
+  assert.deepEqual(await wp.matchCategories("Kafka", { rootId: 1, linkPattern: /L/ }), [1, 2]);
+  assert.equal(f.calls.length, 50);
 });
 
 test("matchCategories: сбой сети — только корневая", async () => {

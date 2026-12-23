@@ -116,3 +116,69 @@ test("splitTelegram не режет эмодзи пополам", () => {
   for (const c of splitTelegram("a" + "😀".repeat(3000)))
     assert.equal(Buffer.from(c).toString(), c);
 });
+
+const flood = (retry_after?: number) => ({
+  ok: false,
+  error_code: 429,
+  description: "Too Many Requests",
+  ...(retry_after === undefined ? {} : { parameters: { retry_after } }),
+});
+
+test("429: ждёт retry_after и повторяет тот же кусок, сообщение доходит целиком", async () => {
+  const f = fakeFetch([{ ok: true, result: { message_id: 1 } }, flood(7), flood(3)]);
+  const waits: number[] = [];
+  const sleep = async (ms: number) => void waits.push(ms);
+  const text = "строка\n".repeat(900);
+  const tg = createTelegram({ token: "T", fetch: f.impl, sleep });
+  const { messageIds } = await tg.sendMessage({ chatId: -1, text });
+  assert.equal(messageIds.length, 2);
+  assert.deepEqual(waits, [7000, 3000]);
+  assert.equal(f.calls.length, 4);
+  assert.equal(f.calls[1].body.text, f.calls[3].body.text);
+});
+
+test("429: просит дольше предела или не говорит сколько — ошибка с retryAfter без ожидания", async () => {
+  const sleep = async () => assert.fail("ждать не должен");
+  const cases: [number | undefined, number | undefined, number | undefined][] = [
+    [61, undefined, 61],
+    [undefined, undefined, undefined],
+    [5, 0, 5],
+  ];
+  for (const [after, maxFloodWaitMs, expected] of cases) {
+    const f = fakeFetch([flood(after)]);
+    const tg = createTelegram({ token: "T", fetch: f.impl, sleep, maxFloodWaitMs });
+    await assert.rejects(tg.call("getMe"), (e: TelegramError) => {
+      assert.equal(e.code, 429);
+      assert.equal(e.retryAfter, expected);
+      return true;
+    });
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test("429: предел общий у всех кусков сообщения", async () => {
+  const f = fakeFetch([
+    flood(25),
+    { ok: true, result: { message_id: 1 } },
+    flood(25),
+    { ok: true, result: { message_id: 2 } },
+    flood(25),
+  ]);
+  const waits: number[] = [];
+  const sleep = async (ms: number) => void waits.push(ms);
+  const tg = createTelegram({ token: "T", fetch: f.impl, sleep });
+  await assert.rejects(
+    tg.sendMessage({ chatId: -1, text: "строка\n".repeat(1500) }),
+    (e: TelegramError) => e.retryAfter === 25,
+  );
+  assert.deepEqual(waits, [25_000, 25_000]);
+});
+
+test("429: предел ожидания — на вызов в сумме, а не на каждый ответ", async () => {
+  const f = fakeFetch([flood(40), flood(40)]);
+  const waits: number[] = [];
+  const sleep = async (ms: number) => void waits.push(ms);
+  const tg = createTelegram({ token: "T", fetch: f.impl, sleep });
+  await assert.rejects(tg.call("getMe"), TelegramError);
+  assert.deepEqual(waits, [40_000]);
+});

@@ -29,10 +29,13 @@ export class TelegramError extends Error {
   // не поддерживает. handbook gotchas/typescript-node.md#strip-types
   readonly method: string;
   readonly code: number | undefined;
-  constructor(method: string, code: number | undefined, description: string) {
+  /** Код 429: сколько секунд просит подождать Telegram. */
+  readonly retryAfter: number | undefined;
+  constructor(method: string, code: number | undefined, description: string, retryAfter?: number) {
     super(`Telegram ${method}: ${description}`);
     this.method = method;
     this.code = code;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -40,11 +43,41 @@ export function createTelegram(opts: {
   token: string;
   fetch?: typeof fetch;
   timeoutMs?: number;
+  /**
+   * Сколько один `call` или весь `sendMessage` ждёт по 429 в сумме, мс (60 000). Telegram такой вызов не выполнил, поэтому повтор дубля не даёт,
+   * а без него длинное сообщение обрывалось на середине. Просит дольше или 0 — сразу TelegramError с `retryAfter`.
+   */
+  maxFloodWaitMs?: number;
+  /** Пауза; подменяется в тестах. */
+  sleep?: (ms: number) => Promise<void>;
 }): TelegramClient {
   const doFetch = opts.fetch ?? fetch;
   const timeoutMs = opts.timeoutMs ?? 20_000;
+  const maxFloodWaitMs = opts.maxFloodWaitMs ?? 60_000;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
 
-  async function call<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  const call = <T>(method: string, params: Record<string, unknown> = {}): Promise<T> =>
+    callWithin<T>(method, params, { left: maxFloodWaitMs });
+
+  /** `budget` общий у кусков одного сообщения: иначе каждый ждал бы свой предел. */
+  async function callWithin<T>(
+    method: string,
+    params: Record<string, unknown>,
+    budget: { left: number },
+  ): Promise<T> {
+    for (;;) {
+      try {
+        return await callOnce<T>(method, params);
+      } catch (err) {
+        const wait = err instanceof TelegramError ? (err.retryAfter ?? 0) * 1000 : 0;
+        if (wait <= 0 || wait > budget.left) throw err;
+        budget.left -= wait;
+        await sleep(wait);
+      }
+    }
+  }
+
+  async function callOnce<T>(method: string, params: Record<string, unknown>): Promise<T> {
     const res = await doFetch(`${API}/bot${opts.token}/${method}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -52,7 +85,13 @@ export function createTelegram(opts: {
       signal: AbortSignal.timeout(timeoutMs),
     });
     const body = await res.text();
-    let json: { ok: boolean; result?: T; error_code?: number; description?: string } | null;
+    let json: {
+      ok: boolean;
+      result?: T;
+      error_code?: number;
+      description?: string;
+      parameters?: { retry_after?: number };
+    } | null;
     try {
       json = JSON.parse(body);
     } catch {
@@ -60,7 +99,13 @@ export function createTelegram(opts: {
       throw new TelegramError(method, res.status, `HTTP ${res.status}, ответ не JSON`);
     }
     if (!json?.ok) {
-      throw new TelegramError(method, json?.error_code, json?.description ?? `HTTP ${res.status}`);
+      const after = json?.error_code === 429 ? Number(json.parameters?.retry_after) : NaN;
+      throw new TelegramError(
+        method,
+        json?.error_code,
+        json?.description ?? `HTTP ${res.status}`,
+        after > 0 ? after : undefined,
+      );
     }
     return json.result as T;
   }
@@ -69,6 +114,7 @@ export function createTelegram(opts: {
     const parseMode = msg.parseMode === undefined ? "HTML" : msg.parseMode;
     const chunks = parseMode === "HTML" ? splitTelegramHtml(msg.text) : splitTelegram(msg.text);
     const messageIds: number[] = [];
+    const budget = { left: maxFloodWaitMs };
     for (const [i, chunk] of chunks.entries()) {
       const params: Record<string, unknown> = {
         chat_id: msg.chatId,
@@ -80,7 +126,7 @@ export function createTelegram(opts: {
       if (msg.threadId) params.message_thread_id = msg.threadId;
       if (parseMode) params.parse_mode = parseMode;
       if (msg.replyMarkup && i === chunks.length - 1) params.reply_markup = msg.replyMarkup;
-      const sent = await call<{ message_id: number }>("sendMessage", params);
+      const sent = await callWithin<{ message_id: number }>("sendMessage", params, budget);
       messageIds.push(sent.message_id);
     }
     return { messageIds };

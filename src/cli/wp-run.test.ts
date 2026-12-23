@@ -105,6 +105,38 @@ test("create --only-accepted-meta: непринятые ключи в stderr, в
   });
 });
 
+test("create --only-accepted-meta: схема не прочитана — причина названа, запись без meta", async () => {
+  const h = harness(
+    [
+      "create",
+      "--type",
+      "encyclopedia",
+      "--title",
+      "K",
+      "--slug",
+      "k",
+      "--content-file",
+      "/c",
+      "--only-accepted-meta",
+      "--meta-json",
+      '{"_yoast_wpseo_title":"T"}',
+      ...credArgs,
+    ],
+    [
+      { status: 503, body: { message: "maintenance" } },
+      { status: 201, body: { id: 9, link: "L9", slug: "k", status: "draft" } },
+    ],
+    { ...credFiles, "/c": "<p>тело</p>" },
+  );
+  assert.equal(await runWpCli(h.io), 0);
+  assert.match(
+    h.err.join(""),
+    /^seo_meta_skipped: _yoast_wpseo_title \(список полей REST encyclopedia не прочитан: .*503/,
+  );
+  assert.doesNotMatch(h.err.join(""), /не принимает/);
+  assert.equal("meta" in JSON.parse(String(h.calls[1].init.body)), false);
+});
+
 test("publish --date-gmt: печатает link; ошибка WP — код 1 и текст в stderr", async () => {
   const ok = harness(
     ["publish", "--type", "posts", "--id", "5", "--date-gmt", "2030-01-01T09:00:00", ...credArgs],

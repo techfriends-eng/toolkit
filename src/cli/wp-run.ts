@@ -116,13 +116,16 @@ export async function runWpCli(io: WpCliIo): Promise<number> {
     const meta = async (): Promise<Record<string, string>> => {
       const m = json<Record<string, string>>("meta-json", {});
       if (!v["only-accepted-meta"] || Object.keys(m).length === 0) return m;
-      const accepted = new Set(await wp.restMetaKeys().catch(() => [] as string[]));
+      // Схема не прочитана — поля всё равно не шлём, но причина другая: чинить доступ, а не mu-плагин.
+      let why = `REST ${postType} их не принимает`;
+      const accepted = new Set(
+        await wp.restMetaKeys().catch((e: Error) => {
+          why = `список полей REST ${postType} не прочитан: ${e.message.replace(/\s+/g, " ").slice(0, 200)}`;
+          return [] as string[];
+        }),
+      );
       const skipped = Object.keys(m).filter((k) => !accepted.has(k));
-      if (skipped.length) {
-        io.err(
-          `seo_meta_skipped: ${skipped.sort().join(", ")} (REST ${postType} их не принимает)\n`,
-        );
-      }
+      if (skipped.length) io.err(`seo_meta_skipped: ${skipped.sort().join(", ")} (${why})\n`);
       return Object.fromEntries(Object.entries(m).filter(([k]) => accepted.has(k)));
     };
 
