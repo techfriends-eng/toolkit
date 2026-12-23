@@ -93,7 +93,14 @@ stale() { printf 'disk=ok\n' >"$tmp/state/state" && touch -d '3 days ago' "$tmp/
 untouched() { [ "$(cat "$tmp/state/state")" = disk=ok ] && [ $(($(date +%s) - $(stat -c %Y "$tmp/state/state"))) -gt 86400 ]; }
 # shellcheck disable=SC2016
 printf '#!/usr/bin/env bash\nkill -9 "$PPID"\n' >"$tmp/nologger/logger"
-printf '#!/usr/bin/env bash\necho "sort: write failed: No space left on device" >&2\nexit 2\n' >"$tmp/nosort/sort"
+# Отказывает только запись нового state; остальные sort такта (порядок ключей, сводка) работают.
+cat >"$tmp/nosort/sort" <<STUB
+#!/usr/bin/env bash
+case "\$(readlink "/proc/\$\$/fd/1" 2>/dev/null)" in
+  */state.new.*) echo "sort: write failed: No space left on device" >&2; exit 2 ;;
+esac
+exec "$(command -v sort)" "\$@"
+STUB
 chmod +x "$tmp/nologger/logger" "$tmp/nosort/sort"
 stale
 run PATH="$tmp/nologger:$PATH" MONITOR_SHADOW="*" >/dev/null 2>&1
@@ -113,8 +120,22 @@ untouched && ok "state не записан: прежний файл цел, вр
 stale
 run PATH="$tmp/nosort:$PATH" >/dev/null
 ! grep -qs 'состояние проверок не записано' "$tmp/sent" && ok "state не записан: второй такт об этом молчит" || bad "повтор тревоги о записи" "$(cat "$tmp/sent")"
+! grep -qs 'agent:orphaned' "$tmp/sent" && ok "state не записан: второй такт те же уровни не повторяет" || bad "повтор уровней" "$(cat "$tmp/sent")"
+# Уровень, который сменился при незаписанном state, — новость, и ровно одна.
+rm -f "$tmp/sent"
+for _ in 1 2; do run PATH="$tmp/nosort:$PATH" CONSOLE_URL=http://127.0.0.1:9/ >/dev/null; done
+[ "$(grep -c '🔴 console' "$tmp/sent")" = 1 ] && ! grep -q 'agent:orphaned' "$tmp/sent" && ok "state не записан: новая смена уходит один раз" || bad "новая смена" "$(cat "$tmp/sent" 2>/dev/null)"
+# Telegram лежит: в unsent одна копия, а не по копии с каждого такта.
+stale
+rm -f "$tmp/run/monitoring-state-told"
+for _ in 1 2 3; do run PATH="$tmp/nosort:$PATH" MONITORING_ALERT_CMD=false >/dev/null 2>&1; done
+[ "$(grep -c 'agent:orphaned' "$tmp/state/unsent")" = 1 ] && ok "state не записан, Telegram лежит: дублей в unsent нет" || bad "дубли в unsent" "$(cat "$tmp/state/unsent")"
+rm -f "$tmp/state/unsent"
+CHECK_ARG=--summary run PATH="$tmp/nosort:$PATH" >/dev/null
+grep -qs '🔴 state: состояние проверок не записано' "$tmp/sent" && ok "сводка говорит о сбое записи state" || bad "сводка о state" "$(cat "$tmp/sent" 2>/dev/null)"
 stale
 (umask 077 && run >/dev/null)
+[ ! -e "$tmp/run/monitoring-state-told" ] && ok "state записан: временные уровни сняты" || bad "временные уровни" "$(ls "$tmp/run")"
 [ "$(stat -c %a "$tmp/state/state")" = 644 ] && [ ! -e "$tmp/run/monitoring-state-failed" ] && ok "umask 077: state читается другим пользователем, отметка сбоя снята" || bad "права state" "$(ls -l "$tmp/state" "$tmp/run")"
 ! untouched && [ $(($(date +%s) - $(stat -c %Y "$tmp/state/state"))) -lt 60 ] && ok "удачный такт время файла обновляет" || bad "удачный такт" "$(ls -l "$tmp/state")"
 
@@ -133,6 +154,30 @@ SECONDS=0
 out=$(run PATH="$tmp/stub:$PATH" MONITORING_NO_DB= MONITORING_DB_TIMEOUT=1 CERT_PATH=)
 [ "$SECONDS" -lt 20 ] && grep -qs '🔴 pg: нет соединения' "$tmp/sent" && ok "зависший Postgres: тревога ушла" || bad "зависший Postgres" "$SECONDS с $(cat "$tmp/sent" 2>/dev/null)"
 grep -q '^TimeoutStartSec=' "$HERE/host-check.service" && ok "у такта есть предел systemd" || bad "TimeoutStartSec" "нет"
+grep -q '^OnFailure=alert@%n.service$' "$HERE/host-check.service" && ok "отказ самого такта — тревога" || bad "OnFailure" "нет"
+
+# Ключ в warn снят с тени: тревога приходит, хотя уровень прежний, и один раз. Остальные ключи не повторяются.
+fresh
+echo 'note new:a warn беда; note new:b warn беда; note old:c warn беда' >"$tmp/checks/s.sh"
+run MONITOR_SHADOW="new:*" >/dev/null
+grep -qs 'new:' "$tmp/sent" && bad "тень" "$(cat "$tmp/sent")" || ok "в тени: только журнал"
+rm -f "$tmp/sent"
+run MONITOR_SHADOW="new:b" >/dev/null
+grep -qs '🟡 new:a: беда' "$tmp/sent" && ! grep -q 'new:b\|old:c' "$tmp/sent" && ok "снятый с тени ключ сообщает о себе" || bad "снят с тени" "$(cat "$tmp/sent" 2>/dev/null)"
+rm -f "$tmp/sent"
+run MONITOR_SHADOW="new:b" >/dev/null
+[ ! -e "$tmp/sent" ] && ok "снятый с тени ключ второй раз молчит" || bad "повтор снятого с тени" "$(cat "$tmp/sent")"
+
+# Журнал: записи, а не строки; пустой журнал — ноль; фон sshd не считается.
+fresh
+stub journalctl '[[ " $* " == *" -o json "* ]] || { echo "-- No entries --"; exit 0; }; cat "$JOURNAL"'
+export JOURNAL="$tmp/journal"
+: >"$JOURNAL"
+out=$(dry)
+grep -q '^journal=ok|0 ошибок' <<<"$out" && ok "пустой журнал — 0 ошибок" || bad "пустой журнал" "$(grep '^journal' <<<"$out")"
+printf '%s\n' '{"SYSLOG_IDENTIFIER":"app","MESSAGE":"раз\nдва\nтри"}' '{"SYSLOG_IDENTIFIER":"sshd","MESSAGE":"скан"}' '{"SYSLOG_IDENTIFIER":"app","MESSAGE":"ещё"}' >"$JOURNAL"
+out=$(dry)
+grep -q '^journal=ok|2 ошибок' <<<"$out" && ok "журнал считает записи, без фона" || bad "записи журнала" "$(grep '^journal' <<<"$out")"
 
 fresh
 out=$(dry CONSOLE_URL=http://127.0.0.1:9/)

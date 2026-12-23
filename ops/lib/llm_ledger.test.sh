@@ -38,6 +38,24 @@ has "DSN из файла, пароля в аргументах нет" "postgres
 [ "$(cat "$PSQL_ARGS.pw")" = 'p@\s' ] && ok "пароль через PGPASSWORD, %40 раскрыт" || bad "пароль: $(cat "$PSQL_ARGS.pw")"
 [ -z "${PGPASSWORD:-}" ] && ok "окружение вызывающего цело" || bad "PGPASSWORD протёк"
 has "проект по умолчанию" "project=wiki_visualizer"
+
+# DSN «ключ=значение» и пароль в параметрах адреса: в аргументах psql пароля нет ни в каком виде.
+dsn_is() { # название DSN ожидаемый-адрес ожидаемый-пароль
+  rm -f "$PSQL_ARGS" "$PSQL_ARGS.pw"
+  LLM_LEDGER_DB_URL=$2 llm_ledger_log s m
+  if [ "$(head -n 1 "$PSQL_ARGS")" = "$3" ] && [ "$(cat "$PSQL_ARGS.pw")" = "$4" ]; then ok "$1"; else bad "$1: $(head -n 1 "$PSQL_ARGS" 2>&1) / $(cat "$PSQL_ARGS.pw" 2>&1)"; fi
+}
+dsn_is "ключ=значение: пароль через PGPASSWORD" 'host=h password=s3cret user=u dbname=d' 'host=h user=u dbname=d' 's3cret'
+dsn_is "ключ=значение: кавычки, пробелы и экранирование" "host = h  password = 'a b\\'c\\\\d' user='o k'" "host=h user='o k'" "a b'c\\d"
+dsn_is "ключ=значение: пароль последним и с экранированным пробелом" 'user=u password=a\ b%40' 'user=u' 'a b%40'
+dsn_is "ключ=значение без пароля не меняется" 'host=h user=u passfile=/x' 'host=h user=u passfile=/x' ''
+dsn_is "пароль параметром адреса" 'postgres://h/d?sslmode=require&password=p%40x&user=u' 'postgres://h/d?sslmode=require&user=u' 'p@x'
+dsn_is "пароль единственным параметром адреса" 'postgresql://u@h/d?password=p' 'postgresql://u@h/d' 'p'
+dsn_is "одно имя базы" 'ledger' 'ledger' ''
+rm -f "$PSQL_ARGS"
+out=$(LLM_LEDGER_DB_URL="host=h password='s3cret user=u" llm_ledger_log s m 2>&1)
+[ ! -e "$PSQL_ARGS" ] && [[ $out == *"не разобран"* && $out != *s3cret* ]] && ok "неразобранный DSN: psql не вызван, пароль не напечатан" || bad "неразобранный DSN: $out"
+llm_ledger_log prompt_refine "deepseek/deepseek-chat" ref="o'reilly_kafka" prompt=120 completion=80 cost=0.0003
 has "ref с кавычкой — переменной, не в SQL" "ref=o'reilly_kafka"
 has "токены" "prompt=120"
 has "стоимость" "cost=0.0003"
