@@ -88,8 +88,8 @@ export function createWp(opts: {
   ): Promise<{ status: number; text: string }> {
     const res = await doFetch(`${base}/wp-json/wp/v2/${path.replace(/^\/+/, "")}`, {
       ...init,
-      // За 301 (http→https, www) fetch повторяет POST как GET: WordPress отдаёт прежнюю запись с кодом 200,
-      // и несостоявшаяся правка выглядит успехом. Запись по редиректу не ходит: код 301 станет WpError.
+      // За 301 и 302 (http→https, www) fetch повторяет POST как GET: WordPress отдаёт прежнюю запись с кодом 200,
+      // и несостоявшаяся правка выглядит успехом. Запись по редиректу не ходит: код 3xx станет WpError.
       ...(init.method === "POST" || init.method === "DELETE" ? { redirect: "manual" } : {}),
       headers: {
         Accept: "application/json",
@@ -285,6 +285,8 @@ export function createWp(opts: {
       opts: { rootId: number; linkPattern: RegExp; max?: number },
     ): Promise<number[]> {
       const norm = (t: string) => ` ${t.toLowerCase().replace(/[^a-z0-9а-яё]+/g, " ")} `;
+      // С флагом g test() помнит позицию и пропускает рубрики.
+      const link = new RegExp(opts.linkPattern.source, opts.linkPattern.flags.replace(/[gy]/g, ""));
       let rows: { id: number; name: string; link?: string }[] = [];
       try {
         const res = await wpFetch("categories?per_page=100&_fields=id,name,link", null);
@@ -295,7 +297,7 @@ export function createWp(opts: {
       }
       const t = norm(text);
       const hits = rows
-        .filter((c) => c.id !== opts.rootId && opts.linkPattern.test(c.link ?? ""))
+        .filter((c) => c.id !== opts.rootId && link.test(c.link ?? ""))
         .filter((c) => {
           const n = norm(String(c.name)).trim();
           return n !== "" && t.includes(` ${n} `);

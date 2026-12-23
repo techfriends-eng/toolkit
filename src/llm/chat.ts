@@ -212,7 +212,10 @@ export function createChat(opts: {
     }
     const choice = payload.choices?.[0];
     const content = choice?.message?.content;
-    const text = typeof content === "string" ? content.trim() : "";
+    // Часть провайдеров отдаёт текст массивом частей `[{ type: "text", text }]`.
+    const parts = Array.isArray(content) ? (content as { text?: unknown }[]) : [];
+    const joined = parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("");
+    const text = (typeof content === "string" ? content : joined).trim();
     if (!text && payload.error) {
       const status = Number(payload.error.code) || 502;
       const body = String(payload.error.message ?? "").slice(0, BODY_LIMIT);

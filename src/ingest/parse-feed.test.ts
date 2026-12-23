@@ -77,3 +77,36 @@ test("extractHtmlLinks: шаблон с флагом g не пропускает
   const html = ["/blog/a", "/blog/b", "/blog/c"].map((h) => `<a href="${h}">t</a>`).join("");
   assert.equal(extractHtmlLinks(html, /\/blog\//g).length, 3);
 });
+
+test("слова автора, похожие на разметку, из заголовка и анонса не пропадают", () => {
+  const item = (title: string, description = "") =>
+    parseFeed(
+      `<rss><item><title>${title}</title><link>https://x/1</link><description>${description}</description></item></rss>`,
+    )[0];
+  for (const [raw, want] of [
+    ["The &lt;br&gt; tag is not a paragraph", "The <br> tag is not a paragraph"],
+    ["Stop using &lt;b&gt; and &lt;i&gt;", "Stop using <b> and <i>"],
+    ["Deprecating &lt;a ping&gt;", "Deprecating <a ping>"],
+    ["Entity &amp;amp; explained", "Entity &amp; explained"],
+    ["a &constructor; b", "a &constructor; b"],
+  ])
+    assert.equal(item(raw).title, want);
+  assert.equal(
+    item("T", "Compare: if a &lt; b and c &gt; d then ok").summary,
+    "Compare: if a < b and c > d then ok",
+  );
+  const [text] = parseFeed(
+    atom(`<title>T</title><link href="https://x/1"/>
+      <summary type="text">Use &lt;p&gt; and a &lt; b</summary>`),
+  );
+  assert.equal(text.summary, "Use <p> and a < b");
+});
+
+test('Atom type="html": второй слой сущностей раскрыт', () => {
+  const [item] = parseFeed(
+    atom(`<title type="html">AT&amp;amp;T &amp;lt;3</title><link href="https://x/1"/>
+      <summary type="html">a &amp;lt; b</summary>`),
+  );
+  assert.equal(item.title, "AT&T <3");
+  assert.equal(item.summary, "a < b");
+});

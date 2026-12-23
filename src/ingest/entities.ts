@@ -22,7 +22,7 @@ const NAMED: Record<string, string> = {
  */
 export function decodeEntities(value: string): string {
   return value.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));/gi, (whole, hex, dec, name) => {
-    if (name) return NAMED[name] ?? whole;
+    if (name) return Object.hasOwn(NAMED, name) ? NAMED[name] : whole;
     const code = hex ? parseInt(hex, 16) : Number(dec);
     if (code === 0xa0) return " ";
     // Ноль Postgres не принимает, половины суррогатных пар и числа за пределами Unicode — не символы.

@@ -33,9 +33,12 @@ export function createTopicMatcher<T extends string>(
   opts: { minBodyHits?: number } = {},
 ) {
   const topics = Object.keys(patterns) as T[];
-  // С флагом g test() помнит позицию между вызовами: одна и та же новость то проходит, то нет.
+  // С флагами g и y test() помнит позицию между вызовами: одна и та же новость то проходит, то нет.
   const single = Object.fromEntries(
-    topics.map((t) => [t, patterns[t].map((p) => new RegExp(p.source, p.flags.replace("g", "")))]),
+    topics.map((t) => [
+      t,
+      patterns[t].map((p) => new RegExp(p.source, p.flags.replace(/[gy]/g, ""))),
+    ]),
   ) as Record<T, RegExp[]>;
   const minBodyHits = opts.minBodyHits ?? 2;
 

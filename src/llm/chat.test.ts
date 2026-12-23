@@ -385,3 +385,13 @@ test("ошибка внутри ответа 200: 502 повторяется, 40
     (e: unknown) => e instanceof ChatHttpError && e.status === 402 && e.body === "нет",
   );
 });
+
+test("текст массивом частей склеивается", async () => {
+  const content = [
+    { type: "text", text: "при" },
+    { type: "text", text: "вет" },
+  ];
+  const f = bodies(JSON.stringify({ choices: [{ message: { content } }] }));
+  const chat = createChat({ baseUrl: "https://x", apiKey: "k", fetch: f.impl, ...quiet });
+  assert.equal(await chat.complete(req), "привет");
+});

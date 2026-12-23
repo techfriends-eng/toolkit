@@ -43,14 +43,33 @@ function firstText(block: string, tags: string[]): string {
   return "";
 }
 
-/** Теги, которые в заголовке — разметка (`&lt;b&gt;`), а не текст вроде `List<T>`. */
-const INLINE_TAG = /<\/?(?:a|b|i|em|strong|code|span|sub|sup|br|p)(?:\s[^<>]*)?\/?>/g;
+/** `type` элемента Atom: text, html, xhtml; в RSS его нет. */
+function typeOf(block: string, tag: string): string {
+  const attr = new RegExp(`<${tag}\\s[^>]*\\btype=["']([\\w/]+)["']`, "i");
+  return block.match(attr)?.[1].toLowerCase() ?? "";
+}
 
-/** Заголовок: Atom type="html" и часть RSS кодируют его дважды (`AT&amp;amp;T`, `&lt;b&gt;`). */
+const INLINE = "a|b|i|em|strong|code|span|sub|sup";
+const PAIRED_TAG = new RegExp(`<(${INLINE})(?:\\s[^<>]*)?>([^<>]*)</\\1>`, "g");
+
+/**
+ * Заголовок одной строкой. Разметкой считается только пара тегов или type="html": одиночный `<br>`, `<a ping>`,
+ * `List<T>` в заголовке — слова автора. Числовая сущность вторым слоем (`&amp;#8217;`) — всегда след кодирования.
+ */
 function titleText(block: string): string {
   const once = firstText(block, ["title"]);
-  return decodeEntities(once.replace(INLINE_TAG, "")).replace(/\s+/g, " ").trim();
+  let title = once;
+  for (let before = ""; before !== title;) {
+    before = title;
+    title = title.replace(PAIRED_TAG, "$2");
+  }
+  if (typeOf(block, "title") === "html") title = decodeEntities(title);
+  else title = title.replace(/&#\w+;/g, decodeEntities);
+  return title.replace(/\s+/g, " ").trim();
 }
+
+/** Признаки разметки в раскрытом тексте; `a < b и c > d` под них не подходит. */
+const MARKUP = /<\/[a-z][a-z0-9]*\s*>|<(?:br|hr|p|img)\b[^<>]*>/i;
 
 /** HTML элемента. Без CDATA разметка приходит сущностями (`&lt;p&gt;`): снимаем слой XML. */
 function firstHtml(block: string, tags: string[]): string {
@@ -59,7 +78,9 @@ function firstHtml(block: string, tags: string[]): string {
     if (!values[0]) continue;
     const html = values[0].trim();
     // Уже с тегами (CDATA, type="xhtml") — сущности внутри означают текст, а не разметку.
-    return /<[a-z!/]/i.test(html) ? html : decodeEntities(html);
+    if (/<[a-z!/]/i.test(html) || typeOf(block, tag) === "text") return html;
+    const decoded = decodeEntities(html);
+    return typeOf(block, tag) === "html" || MARKUP.test(decoded) ? decoded : html;
   }
   return "";
 }
@@ -121,8 +142,8 @@ export function parseFeed(xml: string): FeedItem[] {
 }
 
 export function extractHtmlLinks(html: string, pattern: RegExp): FeedItem[] {
-  // С флагом g test() помнит позицию и пропускает каждую вторую ссылку.
-  const matches = new RegExp(pattern.source, pattern.flags.replace("g", ""));
+  // С флагами g и y test() помнит позицию и пропускает каждую вторую ссылку.
+  const matches = new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, ""));
   const seen = new Set<string>();
   const items: FeedItem[] = [];
   const hrefRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;

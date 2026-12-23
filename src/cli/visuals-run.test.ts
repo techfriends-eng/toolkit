@@ -119,3 +119,15 @@ test("render: ошибки аргументов — код 2, сбой ренд�
   assert.match(bad.err.join(""), /Parse error on line 2/);
   writeFileSync(join(dir, "keep"), "");
 });
+
+test("render: --size не в виде ШИРИНАxВЫСОТА — код 2", async () => {
+  let err = "";
+  const code = await runVisualsCli({
+    argv: ["render", "--in", "a", "--out", "b.png", "--background", "#FFFFFF", "--size", "9'; id"],
+    readFile: async () => "{}",
+    err: (s) => void (err += s),
+    parseArgs,
+  });
+  assert.equal(code, 2);
+  assert.match(err, /--size/);
+});

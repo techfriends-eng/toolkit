@@ -325,7 +325,7 @@ test("превью: пустой список моделей — ошибка д
 
 test("finalizePreview: тот же файл на входе и выходе не удаляется", () => {
   let cmd = "";
-  finalizePreview((c) => ((cmd = c), { rc: 0, out: "" }), "a.png", "a.png", OPTS);
+  finalizePreview((c) => ((cmd = c), { rc: 0, out: "" }), "./a.png", "a.png", OPTS);
   assert.doesNotMatch(cmd, /rm -f/);
 });
 

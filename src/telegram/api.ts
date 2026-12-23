@@ -52,15 +52,15 @@ export function createTelegram(opts: {
       signal: AbortSignal.timeout(timeoutMs),
     });
     const body = await res.text();
-    let json: { ok: boolean; result?: T; error_code?: number; description?: string };
+    let json: { ok: boolean; result?: T; error_code?: number; description?: string } | null;
     try {
       json = JSON.parse(body);
     } catch {
       // 502 прокси приходит страницей HTML: код нужен вызывающему, чтобы отличить сбой от отказа.
       throw new TelegramError(method, res.status, `HTTP ${res.status}, ответ не JSON`);
     }
-    if (!json.ok) {
-      throw new TelegramError(method, json.error_code, json.description ?? `HTTP ${res.status}`);
+    if (!json?.ok) {
+      throw new TelegramError(method, json?.error_code, json?.description ?? `HTTP ${res.status}`);
     }
     return json.result as T;
   }

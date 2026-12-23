@@ -1,6 +1,6 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, normalize } from "node:path";
 
 /**
  * Картинки статьи: Mermaid → PNG (mmdc, scale 3), затем JPG нужного размера на фоне и чистка метаданных
@@ -80,7 +80,7 @@ function finish(pngName: string, outName: string, o: FinishOptions): string {
   const size = o.size ?? "1200x800";
   const quality = /\.png$/i.test(outName) ? "" : " -quality 95";
   const strip = o.stripMeta === false ? "" : ` && exiftool -q -overwrite_original -all= ${out}`;
-  return `convert ${png} -background '${o.background}' -flatten -resize '${size}>'${quality} ${out}${strip}${pngName === outName ? "" : ` && rm -f ${png}`}`;
+  return `convert ${png} -background '${o.background}' -flatten -resize '${size}>'${quality} ${out}${strip}${normalize(pngName) === normalize(outName) ? "" : ` && rm -f ${png}`}`;
 }
 
 /**
