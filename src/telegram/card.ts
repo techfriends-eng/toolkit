@@ -8,6 +8,9 @@ import type { TelegramClient } from "./api.ts";
 
 const CALLBACK_LIMIT_BYTES = 64;
 
+/** Предел текста сообщения Telegram, в единицах UTF-16 — в них же считаются смещения entities. */
+const TEXT_LIMIT = 4096;
+
 /** `<prefix>:<action>:<id>`; длиннее 64 байт Telegram не примет — ошибка сразу, а не на отправке. */
 export function callbackData(prefix: string, action: string, id: string): string {
   const data = `${prefix}:${action}:${id}`;
@@ -50,20 +53,39 @@ export function markedText(text: string, mark: string): string {
   return `${text}\n\n${mark}`;
 }
 
+/** Начало текста не длиннее `max`, с «…» вместо хвоста; пара эмодзи не рвётся. */
+function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let cut = Math.max(max - 1, 0);
+  if (/[\uD800-\uDBFF]/.test(text[cut - 1] ?? "")) cut--;
+  return `${text.slice(0, cut)}…`;
+}
+
+/** Разметка в пределах первых `end` знаков: выходящую за них Telegram отвергает вместе с сообщением. */
+function clipEntities(entities: unknown[], end: number): unknown[] {
+  return (entities as { offset: number; length: number }[])
+    .filter((e) => e.offset < end)
+    .map((e) => (e.offset + e.length > end ? { ...e, length: end - e.offset } : e));
+}
+
 /**
  * Закрыть карточку: текст с пометкой, исходные entities, кнопки сняты. Отправлять `parse_mode`
- * нельзя — текст приходит от Telegram уже без HTML, разметка живёт в entities.
+ * нельзя — текст приходит от Telegram уже без HTML, разметка живёт в entities. Не помещается вместе с
+ * пометкой в 4096 знаков — режется текст, а не пометка: иначе карточка осталась бы с живыми кнопками.
  */
 export async function closeCard(
   tg: TelegramClient,
   card: { chatId: string | number; messageId: number; text: string; entities?: unknown[] },
   mark: string,
 ): Promise<void> {
+  const shortMark = clip(mark, TEXT_LIMIT / 2);
+  const text = clip(card.text, TEXT_LIMIT - markedText("", shortMark).length);
+  const entities = card.entities ?? [];
   await tg.call("editMessageText", {
     chat_id: card.chatId,
     message_id: card.messageId,
-    text: markedText(card.text, mark),
-    entities: card.entities ?? [],
+    text: markedText(text, shortMark),
+    entities: text === card.text ? entities : clipEntities(entities, text.length - 1),
     reply_markup: { inline_keyboard: [] },
   });
 }

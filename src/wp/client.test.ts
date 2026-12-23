@@ -211,6 +211,28 @@ test("matchCategories: корневая первой, подрубрики по 
   assert.equal("Authorization" in (f.calls[0].init.headers as Record<string, string>), false);
 });
 
+test("matchCategories: рубрики дальше первой сотни и имена с сущностями", async () => {
+  const filler = Array.from({ length: 100 }, (_, i) => ({
+    id: 1000 + i,
+    name: `нет${i}`,
+    link: "L",
+  }));
+  const f = fakeFetch([
+    { status: 200, body: filler },
+    { status: 200, body: [{ id: 7, name: "R&amp;D", link: "L" }, ...filler.slice(1)] },
+    { status: 400, body: { code: "rest_post_invalid_page_number" } },
+  ]);
+  const ids = await createWp({ baseUrl: "https://x", fetch: f.impl }).matchCategories(
+    "Отдел R&D и Kafka",
+    { rootId: 1, linkPattern: /L/ },
+  );
+  assert.deepEqual(ids, [1, 7]);
+  assert.deepEqual(
+    f.calls.map((c) => new URL(c.url).searchParams.get("page")),
+    ["1", "2", "3"],
+  );
+});
+
 test("matchCategories: сбой сети — только корневая", async () => {
   const impl = (async () => {
     throw new Error("down");

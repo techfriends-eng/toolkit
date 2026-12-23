@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { decodeEntities } from "../ingest/entities.ts";
 
 /**
  * Клиент WordPress REST API. Адрес сайта, тип записи и таймаут — параметры клиента, креды —
@@ -278,7 +279,7 @@ export function createWp(opts: {
     /**
      * Рубрики по тексту (заголовок, ключевые слова): корневая `rootId` всегда первой, за ней до `max`
      * рубрик, чья ссылка подходит под `linkPattern`, а название встречается в тексте отдельным
-     * словом (без учёта регистра и знаков). Публичный запрос; при ошибке сети — только корневая.
+     * словом (без учёта регистра и знаков). Публичный запрос, постранично; при ошибке сети — только корневая.
      */
     async matchCategories(
       text: string,
@@ -287,11 +288,17 @@ export function createWp(opts: {
       const norm = (t: string) => ` ${t.toLowerCase().replace(/[^a-z0-9а-яё]+/g, " ")} `;
       // С флагом g test() помнит позицию и пропускает рубрики.
       const link = new RegExp(opts.linkPattern.source, opts.linkPattern.flags.replace(/[gy]/g, ""));
-      let rows: { id: number; name: string; link?: string }[] = [];
+      const rows: { id: number; name: string; link?: string }[] = [];
       try {
-        const res = await wpFetch("categories?per_page=100&_fields=id,name,link", null);
-        const parsed = JSON.parse(res.text) as unknown;
-        if (res.status === 200 && Array.isArray(parsed)) rows = parsed as typeof rows;
+        for (let page = 1; ; page++) {
+          const q = `categories?per_page=100&page=${page}&orderby=id&_fields=id,name,link`;
+          const res = await wpFetch(q, null);
+          const parsed = JSON.parse(res.text) as unknown;
+          // Рубрик ровно 100, 200…: за последней страницей WordPress отвечает 400.
+          if (res.status !== 200 || !Array.isArray(parsed)) break;
+          rows.push(...(parsed as typeof rows));
+          if (parsed.length < 100) break;
+        }
       } catch {
         return [opts.rootId];
       }
@@ -299,7 +306,8 @@ export function createWp(opts: {
       const hits = rows
         .filter((c) => c.id !== opts.rootId && link.test(c.link ?? ""))
         .filter((c) => {
-          const n = norm(String(c.name)).trim();
+          // WordPress отдаёт имя экранированным: «R&amp;D» дало бы слово amp.
+          const n = norm(decodeEntities(String(c.name))).trim();
           return n !== "" && t.includes(` ${n} `);
         })
         .map((c) => Number(c.id))

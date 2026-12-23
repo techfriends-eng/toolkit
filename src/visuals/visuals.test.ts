@@ -345,3 +345,23 @@ test("localRunner: вышло время — в выводе причина, а 
   assert.notEqual(r.rc, 0);
   assert.match(r.out, /ETIMEDOUT/);
 });
+
+test("контейнер сам завершается раньше предела docker CLI и говорит о нём", () => {
+  const calls: string[][] = [];
+  const docker: Docker = (args) => {
+    calls.push(args);
+    return { rc: 124, out: "" };
+  };
+  const run = dockerRunner({ image: "img", dir: "/d", uid: "1:1", docker });
+  assert.match(run("sleep 999").out, /не уложилась в 170 с/);
+  assert.deepEqual(calls[0].slice(6), [
+    "img",
+    "timeout",
+    "-k",
+    "5",
+    "170",
+    "bash",
+    "-c",
+    "sleep 999",
+  ]);
+});

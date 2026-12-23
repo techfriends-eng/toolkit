@@ -53,3 +53,46 @@ test("id, который parseCallback отбросит, — ошибка сра
   assert.throws(() => callbackData("pick", "ok", "a.b"), /не разберётся/);
   assert.throws(() => callbackData("pick", "ok", "a:b"), /не разберётся/);
 });
+
+test("closeCard: длинный текст режется под 4096, пометка цела, entities внутри текста", async () => {
+  const calls: Record<string, unknown>[] = [];
+  const tg = {
+    call: async (_: string, params: Record<string, unknown> = {}) => void calls.push(params),
+  } as unknown as TelegramClient;
+  const mark = "✅ в работу";
+  const card = (text: string, entities: unknown[] = []) => ({
+    chatId: 1,
+    messageId: 2,
+    text,
+    entities,
+  });
+
+  // Ровно предел: ничего не режется.
+  const fits = "x".repeat(4096 - 2 - mark.length);
+  await closeCard(tg, card(fits), mark);
+  assert.equal(calls[0].text, markedText(fits, mark));
+
+  const long = "x".repeat(4090);
+  await closeCard(
+    tg,
+    card(long, [
+      { type: "bold", offset: 0, length: 5 },
+      { type: "text_link", offset: 4000, length: 90, url: "https://x" },
+      { type: "italic", offset: 4089, length: 1 },
+    ]),
+    mark,
+  );
+  const text = String(calls[1].text);
+  assert.equal(text.length, 4096);
+  assert.ok(text.endsWith(`x…\n\n${mark}`));
+  const kept = 4096 - 2 - mark.length - 1;
+  assert.deepEqual(calls[1].entities, [
+    { type: "bold", offset: 0, length: 5 },
+    { type: "text_link", offset: 4000, length: kept - 4000, url: "https://x" },
+  ]);
+
+  // Пара эмодзи на границе не рвётся.
+  await closeCard(tg, card("😀".repeat(2045)), mark);
+  assert.ok(String(calls[2].text).length <= 4096);
+  assert.doesNotMatch(String(calls[2].text), /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+});

@@ -23,6 +23,12 @@ function spawned(r: SpawnSyncReturns<string>): { rc: number; out: string } {
 export const dockerCli: Docker = (args) =>
   spawned(spawnSync("docker", args, { encoding: "utf8", timeout: 180_000 }));
 
+/**
+ * Предел команды внутри контейнера, с — меньше предела `dockerCli`. Вышедший предел docker CLI убивает только сам CLI:
+ * bash в роли PID 1 его сигнал не слушает, и контейнер работал бы дальше. `timeout` в роли PID 1 завершает контейнер.
+ */
+const CONTAINER_LIMIT_S = 170;
+
 /** Команда в контейнере `image` с uid хоста; каталог `dir` смонтирован в /data и он же рабочий. */
 export function dockerRunner(opts: {
   image: string;
@@ -31,8 +37,8 @@ export function dockerRunner(opts: {
   docker?: Docker;
 }): Runner {
   const docker = opts.docker ?? dockerCli;
-  return (cmd) =>
-    docker([
+  return (cmd) => {
+    const r = docker([
       "run",
       "--rm",
       "--user",
@@ -40,10 +46,20 @@ export function dockerRunner(opts: {
       "-v",
       `${opts.dir}:/data`,
       opts.image,
+      "timeout",
+      "-k",
+      "5",
+      String(CONTAINER_LIMIT_S),
       "bash",
       "-c",
       cmd,
     ]);
+    if (r.rc !== 124) return r;
+    return {
+      rc: r.rc,
+      out: `${r.out}\nконтейнер остановлен: команда не уложилась в ${CONTAINER_LIMIT_S} с`,
+    };
+  };
 }
 
 /** Команда здесь же, в каталоге `dir`. */
