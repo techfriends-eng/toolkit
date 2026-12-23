@@ -110,3 +110,22 @@ test("fetchText: из ответа DNS берётся только публич�
   const agent = dns({ "mixed.test": ["127.0.0.2", "127.0.0.1"] });
   assert.equal(await fetchText(`http://mixed.test:${s.port}/`, 5000, 1000, agent), "127.0.0.1");
 });
+
+test("fetchText: оба адреса хоста недоступны — в ошибке видна причина по каждому", async () => {
+  const s = createServer();
+  await new Promise<void>((done) => s.listen(0, "127.0.0.1", done));
+  const { port } = s.address() as AddressInfo;
+  await new Promise((done) => s.close(done));
+  const agent = createPublicAgent(
+    () => true,
+    (_host, _options, callback) =>
+      callback(null, [
+        { address: "127.0.0.1", family: 4 },
+        { address: "127.0.0.2", family: 4 },
+      ]),
+  );
+  await assert.rejects(
+    fetchText(`http://two.test:${port}/`, 5000, 1000, agent),
+    /ECONNREFUSED 127\.0\.0\.1.*ECONNREFUSED 127\.0\.0\.2/,
+  );
+});

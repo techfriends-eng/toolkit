@@ -34,8 +34,9 @@ export async function fetchText(
   } catch (error) {
     const status = (error as { status?: number })?.status;
     // У fetch текст всегда «fetch failed», настоящая причина лежит в cause.
+    // У хоста с несколькими адресами это AggregateError без текста, причины по адресам — в errors.
     const cause = (error as { cause?: unknown })?.cause;
-    const message = [error, cause]
+    const message = [error, cause, ...(cause instanceof AggregateError ? cause.errors : [])]
       .filter((e) => e instanceof Error && e.message)
       .map((e) => (e as Error).message)
       .join(": ");
