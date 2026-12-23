@@ -297,10 +297,16 @@ done
 # Только err и выше, без фонового шума: sshd ловит сканы, networkctl ругается на исчезнувшие veth docker.
 # -o json: одна запись — одна строка. В обычном выводе запись с переводами строк считалась несколько раз, а пустой
 # журнал («-- No entries --») — за одну ошибку.
-errs=$(journalctl -p err --since '-1 hour' --no-pager -o json 2>/dev/null |
-  grep -vcE 'sshd|networkctl|kex_exchange_identification' || true)
-errs=${errs:-0}
-note journal "$(grade "$errs" 10 60)" "${errs} ошибок в журнале за час" "sudo journalctl -p err --since '-1 hour' --no-pager"
+# Код — самого journalctl: нечитаемый журнал тоже пуст, а grep без находок выходит с 1.
+if errs=$(
+  journalctl -p err --since '-1 hour' --no-pager -o json 2>/dev/null |
+    grep -vcE 'sshd|networkctl|kex_exchange_identification'
+  exit "${PIPESTATUS[0]}"
+); then
+  note journal "$(grade "$errs" 10 60)" "${errs} ошибок в журнале за час" "sudo journalctl -p err --since '-1 hour' --no-pager"
+else
+  note journal warn "журнал не прочитан" "sudo journalctl -p err --since '-1 hour' --no-pager"
+fi
 
 if [ -n "${CHECK_DRY:-}" ]; then
   [ "$SUMMARY_MODE" = 1 ] && { render_summary; exit 0; }
@@ -332,7 +338,8 @@ SHADOWED="$STATE_DIR/shadowed"
 # смену. В /run, а не рядом со state: диск состояния в этот момент не пишется.
 STATE_TOLD="${MONITORING_RUN_DIR:-/run}/monitoring-state-told"
 prev_state=$STATE prev_shadowed=$SHADOWED
-[ ! -r "$STATE_TOLD" ] || prev_state=$STATE_TOLD prev_shadowed=$STATE_TOLD.shadowed
+# Старше state — остаток прежней версии после отката: такт с тех пор state записал, и верен он.
+[ ! -r "$STATE_TOLD" ] || [ ! "$STATE_TOLD" -nt "$STATE" ] || prev_state=$STATE_TOLD prev_shadowed=$STATE_TOLD.shadowed
 while IFS= read -r k; do
   [ -n "$k" ] || continue
   prev=$(grep -m1 "^$k=" "$prev_state" 2>/dev/null | cut -d= -f2)
@@ -407,7 +414,11 @@ STATE_FAILED="${MONITORING_RUN_DIR:-/run}/monitoring-state-failed"
 find "$STATE_DIR" -maxdepth 1 -name 'state.new*' -mmin +60 -delete 2>/dev/null # остатки убитых тактов
 if { levels | sort >"$state_new" && chmod 644 "$state_new" && mv -f "$state_new" "$STATE"; }; then
   # После state: такт, прерванный здесь, повторит тревогу снятого с тени ключа, а не потеряет её.
-  shadowed_now >"$SHADOWED"
+  # Замена целиком, как у state: `>` на полном диске обнулил бы список, и снятый с тени ключ промолчал бы.
+  { shadowed_now >"$state_new" && chmod 644 "$state_new" && mv -f "$state_new" "$SHADOWED"; } || {
+    rm -f "$state_new"
+    logger -t monitoring "${NAME}: список ключей в тени не записан в ${SHADOWED}, остаётся прежний"
+  }
   rm -f "$STATE_FAILED" "$STATE_TOLD" "$STATE_TOLD.shadowed"
 else
   state_saved=0

@@ -168,6 +168,38 @@ rm -f "$tmp/sent"
 run MONITOR_SHADOW="new:b" >/dev/null
 [ ! -e "$tmp/sent" ] && ok "снятый с тени ключ второй раз молчит" || bad "повтор снятого с тени" "$(cat "$tmp/sent")"
 
+# Место кончилось между записью state и списка тени: прежний список цел, ключ после снятия тени сообщает о себе.
+fresh
+echo 'note new:a warn беда' >"$tmp/checks/s.sh"
+run MONITOR_SHADOW="new:*" >/dev/null
+cat >"$tmp/stub/mv" <<STUB
+#!/usr/bin/env bash
+[[ "\${!#}" == */shadowed ]] && { echo "mv: No space left on device" >&2; exit 1; }
+exec "$(command -v mv)" "\$@"
+STUB
+chmod +x "$tmp/stub/mv"
+stub logger 'printf "%s\n" "$*" >>"$LOGGED"'
+run PATH="$tmp/stub:$PATH" LOGGED="$tmp/logged" MONITOR_SHADOW="new:*" >/dev/null
+rm -f "$tmp/sent"
+run >/dev/null
+grep -qs '🟡 new:a: беда' "$tmp/sent" && grep -qs 'в тени не записан' "$tmp/logged" && ! compgen -G "$tmp/state/state.new*" >/dev/null && ok "список тени не записался: прежний цел, сбой в журнале" || bad "запись списка тени" "$(cat "$tmp/sent" "$tmp/logged" 2>/dev/null) $(ls "$tmp/state")"
+
+# Уровни в /run пережили откат: state с тех пор писала прежняя версия, верен он.
+fresh
+echo 'note a crit беда' >"$tmp/checks/s.sh"
+mkdir -p "$tmp/state"
+echo 'a=crit' >"$tmp/run/monitoring-state-told" && touch -d '1 hour ago' "$tmp/run/monitoring-state-told"
+echo 'a=ok' >"$tmp/state/state"
+run >/dev/null
+grep -qs '🔴 a: беда' "$tmp/sent" && ok "устаревшие уровни в /run смену не глушат" || bad "устаревшие уровни" "$(cat "$tmp/sent" 2>/dev/null)"
+
+# Сбор нагрузки идёт после тревоги: его отказ не должен делать такт отказавшим, иначе OnFailure шлёт вторую.
+cp -r "$HERE/.." "$tmp/ops"
+echo 'hostload_check() { return 3; }' >"$tmp/ops/monitoring/hostload.sh"
+HERE="$tmp/ops/monitoring" run >/dev/null
+rc=$?
+[ "$rc" = 0 ] && ok "отказ сбора нагрузки: такт выходит с 0" || bad "код такта" "$rc $(cat "$tmp/err")"
+
 # Журнал: записи, а не строки; пустой журнал — ноль; фон sshd не считается.
 fresh
 stub journalctl '[[ " $* " == *" -o json "* ]] || { echo "-- No entries --"; exit 0; }; cat "$JOURNAL"'
@@ -178,6 +210,9 @@ grep -q '^journal=ok|0 ошибок' <<<"$out" && ok "пустой журнал 
 printf '%s\n' '{"SYSLOG_IDENTIFIER":"app","MESSAGE":"раз\nдва\nтри"}' '{"SYSLOG_IDENTIFIER":"sshd","MESSAGE":"скан"}' '{"SYSLOG_IDENTIFIER":"app","MESSAGE":"ещё"}' >"$JOURNAL"
 out=$(dry)
 grep -q '^journal=ok|2 ошибок' <<<"$out" && ok "журнал считает записи, без фона" || bad "записи журнала" "$(grep '^journal' <<<"$out")"
+stub journalctl 'exit 1'
+out=$(dry)
+grep -q '^journal=warn|журнал не прочитан' <<<"$out" && ok "журнал не прочитан — warn, а не «0 ошибок»" || bad "нечитаемый журнал" "$(grep '^journal' <<<"$out")"
 
 fresh
 out=$(dry CONSOLE_URL=http://127.0.0.1:9/)

@@ -26,7 +26,8 @@ _llm_ledger_psql() (
 
 # Разбирает DSN: в dsn вызывающего остаётся адрес без пароля, пароль уходит в pg_env (PGPASSWORD). Виды libpq:
 # postgres://user:пароль@…, postgres://…?password=… и «host=… password=…» (значение бывает в кавычках, \' и \\).
-# Код 1 — «ключ=значение» не разобран: такой DSN отверг бы и psql, а в его аргументах был бы виден пароль.
+# Код 1 — не разобран: в аргументах psql остался бы виден пароль. Сюда же PASSWORD другим регистром, sslpassword (своей
+# переменной у libpq для него нет) и dbname='host=… password=…', который libpq читает как ещё одну строку подключения.
 _llm_ledger_split_dsn() {
   local v rest out key raw
   if [[ $dsn == postgres://* || $dsn == postgresql://* ]]; then
@@ -40,6 +41,7 @@ _llm_ledger_split_dsn() {
       v=${BASH_REMATCH[3]}
       dsn=${dsn%[?&]}
     fi
+    [[ ${dsn,,} =~ [?\&][a-z]*password= ]] && return 1
     [ -n "$v" ] || return 0
     v=${v//\\/\\\\}
     printf -v v '%b' "${v//%/\\x}" # %40 в адресе — это @, а в PGPASSWORD пароль как есть
@@ -54,6 +56,8 @@ _llm_ledger_split_dsn() {
     if [ "$key" = password ]; then
       # shellcheck disable=SC2001  # в ${v//…} нет обратных ссылок
       pg_env+=("PGPASSWORD=$(sed 's/\\\(.\)/\1/g' <<<"$v")")
+    elif [[ ${key,,} == *password* || (${key,,} == dbname && $v == *=*) ]]; then
+      return 1
     else
       out="${out:+$out }$key=$raw"
     fi
@@ -94,7 +98,7 @@ llm_ledger_log() {
   # Пароль — через PGPASSWORD: DSN в аргументах виден в ps всем пользователям хоста.
   local -a pg_env=(PGCONNECT_TIMEOUT=5)
   if ! _llm_ledger_split_dsn; then
-    echo "llm_ledger_log: DSN вида «ключ=значение» не разобран" >&2
+    echo "llm_ledger_log: DSN не разобран" >&2
     return 0
   fi
   # С пределом: база приняла соединение и молчит — конвейер не ждёт журнал.
