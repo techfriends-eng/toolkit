@@ -274,3 +274,84 @@ test("providerMessage: error.message из JSON, иначе текст", () => {
   assert.equal(providerMessage("Bad Gateway\n"), "Bad Gateway");
   assert.equal(providerMessage('{"error":{}}'), '{"error":{}}');
 });
+
+function emptyReply(content: string | null) {
+  return (async () =>
+    new Response(
+      JSON.stringify({
+        model: "m-0115",
+        choices: [{ message: { content }, finish_reason: "length" }],
+        usage: {
+          prompt_tokens: 900,
+          completion_tokens: 4000,
+          cost: 0.06,
+          completion_tokens_details: { reasoning_tokens: 4000 },
+        },
+      }),
+    )) as unknown as typeof fetch;
+}
+
+test("пустой ответ: вызов даёт null, а расход приходит в onEmpty один раз", async () => {
+  for (const content of [null, "", "  \n"]) {
+    const seen: unknown[] = [];
+    const chat = createChat({
+      baseUrl: "https://x",
+      apiKey: "k",
+      fetch: emptyReply(content),
+      ...quiet,
+      onEmpty: (res, r) => void seen.push([res, r.model]),
+    });
+    assert.equal(await chat.completeDetailed(req), null);
+    assert.deepEqual(seen, [
+      [
+        {
+          text: "",
+          model: "m-0115",
+          finishReason: "length",
+          usage: {
+            promptTokens: 900,
+            completionTokens: 4000,
+            reasoningTokens: 4000,
+            costUsd: 0.06,
+          },
+        },
+        "m",
+      ],
+    ]);
+  }
+});
+
+test("пустой ответ: сбой onEmpty не роняет вызов, без onEmpty расход виден в логе", async () => {
+  const lines: string[] = [];
+  const opts = {
+    baseUrl: "https://x",
+    apiKey: "k",
+    fetch: emptyReply(""),
+    log: lines.push.bind(lines),
+  };
+  const broken = createChat({
+    ...opts,
+    onEmpty: async () => {
+      throw new Error("db down");
+    },
+  });
+  assert.equal(await broken.complete(req), null);
+  assert.equal(lines.pop(), "onEmpty failed: db down");
+  assert.equal(await createChat(opts).complete(req), null);
+  assert.equal(lines.pop(), "empty answer: finish=length tokens=4000 cost=$0.06");
+});
+
+test("непустой ответ и отказ HTTP onEmpty не вызывают", async () => {
+  const f = fakeFetch(["ok", 400]);
+  let calls = 0;
+  const chat = createChat({
+    baseUrl: "https://x",
+    apiKey: "k",
+    fetch: f.impl,
+    ...quiet,
+    onEmpty: () => void calls++,
+  });
+  assert.equal(await chat.complete(req), "ok");
+  assert.equal(await chat.complete(req), null);
+  assert.equal(calls, 0);
+});
