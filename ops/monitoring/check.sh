@@ -260,9 +260,8 @@ fi
 
 # --- сравнение с прошлым состоянием ------------------------------------------
 mkdir -p "$STATE_DIR"
-# Не touch: время файла — отметка «уровни посчитаны и записаны». По нему надзор (bds-overseer) решает, жив ли
-# мониторинг; такт, который каждый раз срывался до записи, обновлял бы время старого файла и выглядел живым.
-[ -e "$STATE" ] || : >"$STATE"
+# Время файла state — отметка «уровни посчитаны и записаны»: по нему надзор (bds-overseer) решает, жив ли мониторинг.
+# До записи файл не трогать: такт, который каждый раз срывается раньше, выглядел бы живым.
 changed=""
 shadowed() { # ключ -> 0, если он под шаблоном MONITOR_SHADOW
   local pat
@@ -293,16 +292,27 @@ ${line}"
   fi
 done
 # Замена целиком: на полном диске `sort -o` обрезал бы прежний файл, и пустое состояние получило бы свежее время.
+# Имя с pid: ручной запуск рядом с таймером не забирает чужой файл. Права явно: state читает надзор под своим
+# пользователем, а umask ручного запуска бывает 077.
 state_saved=1
-if ! { for k in "${!SEV[@]}"; do echo "$k=${SEV[$k]}"; done | sort >"$STATE_DIR/state.new" &&
-  mv -f "$STATE_DIR/state.new" "$STATE"; }; then
+state_new="$STATE_DIR/state.new.$$"
+STATE_FAILED="${MONITORING_RUN_DIR:-/run}/monitoring-state-failed"
+find "$STATE_DIR" -maxdepth 1 -name 'state.new*' -mmin +60 -delete 2>/dev/null # остатки убитых тактов
+if { for k in "${!SEV[@]}"; do echo "$k=${SEV[$k]}"; done | sort >"$state_new" &&
+  chmod 644 "$state_new" && mv -f "$state_new" "$STATE"; }; then
+  rm -f "$STATE_FAILED"
+else
   state_saved=0
-  rm -f "$STATE_DIR/state.new"
+  rm -f "$state_new"
   worst=crit
   logger -t monitoring "${NAME}: состояние проверок не записано в ${STATE}"
-  changed="${changed}
+  # Раз в 6 часов, а не каждый такт. Отметка в /run: диск состояния сейчас как раз не пишется.
+  if [ -z "$(find "$STATE_FAILED" -mmin -360 2>/dev/null)" ]; then
+    touch "$STATE_FAILED" 2>/dev/null
+    changed="${changed}
 🔴 state: состояние проверок не записано, надзор видит прежнее
     → df -h ${STATE_DIR}"
+  fi
 fi
 
 # --- история в Postgres ------------------------------------------------------
