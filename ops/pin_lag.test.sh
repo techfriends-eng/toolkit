@@ -40,5 +40,13 @@ pkg "^0.9.0"
 rc=0; run "$TAGS" || rc=$?
 [ "$rc" = 2 ] && ok "пин не тег — выход 2" || bad "пин не тег — выход 2"
 
+printf '{ "dependencies": {} }\n' >"$TMP/package.json"
+rc=0; run "$TAGS" || rc=$?
+[ "$rc" = 2 ] && grep -q 'нет пина' "$TMP/out" && ok "пакета нет — выход 2 с причиной" || bad "пакета нет: $rc"
+
+printf '{\n "a": {"@techfriends-eng/toolkit": "x#v0.10.0"},\n "b": {"@techfriends-eng/toolkit": "x#v0.6.2"}\n}\n' >"$TMP/package.json"
+rc=0; run "$TAGS" || rc=$?
+[ "$rc" = 1 ] && ok "два пина — судим по старому" || bad "два пина: $rc $(cat "$TMP/out")"
+
 echo "fails: $fails"
 exit "$fails"

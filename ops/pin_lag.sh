@@ -10,7 +10,8 @@ PKG=${1:-package.json}
 MAX=${2:-2}
 REPO=${TOOLKIT_REPO:-https://github.com/techfriends-eng/toolkit.git}
 
-pin=$(grep -o '"@techfriends-eng/toolkit": *"[^"]*"' "$PKG" | sed -n 's/.*#v\([0-9][0-9.]*\)"$/\1/p')
+# Пин бывает записан дважды (dependencies и overrides): судим по старшему отставанию.
+pin=$(grep -o '"@techfriends-eng/toolkit": *"[^"]*"' "$PKG" | sed -n 's/.*#v\([0-9][0-9.]*\)"$/\1/p' | sort -V | head -1) || true
 [ -n "$pin" ] || { echo "pin_lag: в $PKG нет пина @techfriends-eng/toolkit вида #vX.Y.Z" >&2; exit 2; }
 
 if [ -n "${PIN_LAG_TAGS:-}" ]; then
