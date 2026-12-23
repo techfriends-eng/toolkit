@@ -1,3 +1,4 @@
+import { decodeEntities } from "./entities.ts";
 import { publishedAtFromUrl } from "./freshness.ts";
 
 export type FeedItem = {
@@ -8,16 +9,6 @@ export type FeedItem = {
   publishedAt: string | null;
   author: string;
 };
-
-function decodeEntities(value: string): string {
-  return value
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ");
-}
 
 export function stripHtml(html: string): string {
   return decodeEntities(
@@ -31,37 +22,68 @@ export function stripHtml(html: string): string {
   );
 }
 
-function innerXml(block: string, tag: string): string[] {
-  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, "gi");
-  const out: string[] = [];
+type Element = { text: string; type: string; cdata: boolean };
+
+function elements(block: string, tag: string): Element[] {
+  const re = new RegExp(`<${tag}(\\s[^>]*|)>([\\s\\S]*?)</${tag}>`, "gi");
+  const out: Element[] = [];
   let match: RegExpExecArray | null;
   while ((match = re.exec(block))) {
-    const raw = match[1] ?? "";
-    const cdata = raw.match(/<!\[CDATA\[([\s\S]*?)\]\]>/i);
-    out.push(cdata ? cdata[1] : raw);
+    const raw = match[2] ?? "";
+    const type = match[1]?.match(/\stype\s*=\s*["']([\w/+-]+)["']/i)?.[1].toLowerCase() ?? "";
+    // «]]>» внутри текста лента режет на две секции CDATA подряд: берём все.
+    const cdata = [...raw.matchAll(/<!\[CDATA\[([\s\S]*?)\]\]>/gi)];
+    const text = cdata.length > 0 ? cdata.map((m) => m[1]).join("") : raw;
+    out.push({ text, type, cdata: cdata.length > 0 });
   }
   return out;
 }
 
-function firstText(block: string, tags: string[]): string {
+function firstElement(block: string, tags: string[]): Element | null {
   for (const tag of tags) {
-    const values = innerXml(block, tag);
-    if (values[0]) return stripHtml(values[0]).trim();
+    const [first] = elements(block, tag);
+    if (first?.text) return first;
   }
-  return "";
+  return null;
 }
 
-function firstHtml(block: string, tags: string[]): string {
-  for (const tag of tags) {
-    const values = innerXml(block, tag);
-    if (values[0]) return values[0].trim();
+function firstText(block: string, tags: string[]): string {
+  return stripHtml(firstElement(block, tags)?.text ?? "").trim();
+}
+
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/** Признаки разметки в раскрытом тексте; `a < b и c > d` под них не подходит. */
+const MARKUP = /<\/[a-z][a-z0-9]*\s*>|<(?:br|hr|p|img)\b[^<>]*>/i;
+const PAIRED_TAG = /<(a|b|i|em|strong|code|span|sub|sup)(?:\s[^<>]*)?>([^<>]*)<\/\1>/g;
+
+/**
+ * Текст элемента ленты. Внутри CDATA и рядом с настоящими тегами — обычный HTML. Без них разметка приходит
+ * сущностями (`&lt;p&gt;`), и по самой ленте её не отличить от слов автора (`a &lt; b`, `List&lt;T&gt;`): теги
+ * снимаются, только если type="html" или текст похож на разметку. Для заголовка разметка — это пара тегов.
+ */
+function plainText(el: Element | null, isTitle = false): string {
+  if (!el) return "";
+  if (el.cdata || /<[a-z!/]/i.test(el.text)) return stripHtml(el.text);
+  let text = decodeEntities(el.text);
+  if (el.type === "text") return oneLine(text);
+  if (el.type === "html" || (!isTitle && MARKUP.test(text))) return stripHtml(text);
+  if (isTitle) {
+    // Вложенность глубже трёх в заголовке — мусор; без предела проходов чужая лента заняла бы процесс.
+    text = text.slice(0, 2000);
+    for (let i = 0; i < 3; i++) text = text.replace(PAIRED_TAG, "$2");
   }
-  return "";
+  // Второй слой: ленты часто кодируют готовый HTML ещё раз (`&amp;#8217;`, `&amp;nbsp;`).
+  return oneLine(decodeEntities(text));
 }
 
 function atomHref(block: string): string {
-  const href = block.match(/<link[^>]*href=["']([^"']+)["'][^>]*>/i);
-  if (href?.[1]) return href[1].trim();
+  // Ссылка на статью — rel="alternate" или без rel; self, edit, replies, enclosure ведут не на неё.
+  for (const [tag] of block.matchAll(/<link\b[^>]*>/gi)) {
+    const rel = tag.match(/\brel=["']([^"']*)["']/i)?.[1] ?? "alternate";
+    const href = tag.match(/\bhref=(?:"([^"]+)"|'([^']+)')/i);
+    if (href && rel.toLowerCase() === "alternate") return decodeEntities(href[1] ?? href[2]).trim();
+  }
   return firstText(block, ["link", "id"]);
 }
 
@@ -91,17 +113,14 @@ export function parseFeed(xml: string): FeedItem[] {
 
   return entries
     .map((block) => {
-      const title = firstText(block, ["title"]);
+      const title = plainText(firstElement(block, ["title"]), true);
       const url = isAtom ? atomHref(block) : firstText(block, ["link", "guid"]) || atomHref(block);
-      const htmlBody = firstHtml(block, ["content:encoded", "content"]);
-      const summaryHtml = firstHtml(block, [
-        "description",
-        "summary",
-        "content:encoded",
-        "content",
-      ]);
-      const summary = stripHtml(summaryHtml).slice(0, 1200);
-      const body = stripHtml(htmlBody || (summary.length > 400 ? summaryHtml : "")).slice(0, 20000);
+      const bodyText = plainText(firstElement(block, ["content:encoded", "content"]));
+      const summaryText = plainText(
+        firstElement(block, ["description", "summary", "content:encoded", "content"]),
+      );
+      const summary = summaryText.slice(0, 1200);
+      const body = (bodyText || (summary.length > 400 ? summaryText : "")).slice(0, 20000);
       const publishedAt =
         parseDate(firstText(block, ["pubDate", "published", "updated", "dc:date"])) ||
         publishedAtFromUrl(url);
@@ -112,6 +131,8 @@ export function parseFeed(xml: string): FeedItem[] {
 }
 
 export function extractHtmlLinks(html: string, pattern: RegExp): FeedItem[] {
+  // С флагами g и y test() помнит позицию и пропускает каждую вторую ссылку.
+  const matches = new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, ""));
   const seen = new Set<string>();
   const items: FeedItem[] = [];
   const hrefRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
@@ -120,13 +141,13 @@ export function extractHtmlLinks(html: string, pattern: RegExp): FeedItem[] {
     const href = decodeEntities(match[1] ?? "")
       .split("#")[0]
       .split("?")[0];
-    if (!pattern.test(href) || seen.has(href)) continue;
+    if (!matches.test(href) || seen.has(href)) continue;
     seen.add(href);
     const title = stripHtml(match[2] ?? "").slice(0, 280);
     const slug = href.replace(/\/+$/, "").split("/").pop()?.replace(/-/g, " ") ?? "";
     items.push({
       title: title || slug,
-      url: href.startsWith("http") ? href : href,
+      url: href,
       summary: "",
       body: "",
       publishedAt: publishedAtFromUrl(href),

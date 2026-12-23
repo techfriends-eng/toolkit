@@ -83,9 +83,16 @@ async function attempt(
   const choice = body.choices?.[0];
   const url = choice?.message?.images?.[0]?.image_url?.url ?? "";
   const mime = /^data:image\/([a-zA-Z]+);base64,/.exec(url);
-  const b64 = url.replace(/^data:image\/[a-zA-Z]+;base64,/, "");
+  // Ссылка https вместо data URI — не картинка: её байты раскодировались бы из текста адреса.
+  const b64 = mime ? url.slice(mime[0].length) : "";
   if (!b64) {
-    const why = [body.model, choice?.finish_reason, body.error?.message, choice?.message?.content]
+    const why = [
+      url.slice(0, 80),
+      body.model,
+      choice?.finish_reason,
+      body.error?.message,
+      choice?.message?.content,
+    ]
       .filter(Boolean)
       .join("; ")
       .slice(0, 200);
@@ -94,7 +101,7 @@ async function attempt(
   return {
     bytes: Buffer.from(b64, "base64"),
     // Расширение из MIME: по «.raw» ImageMagick берёт камерный RAW и зовёт ufraw-batch, которого нет.
-    ext: (mime?.[1] ?? "png").toLowerCase(),
+    ext: mime![1].toLowerCase(),
     model: body.model ?? "",
     costUsd,
   };
@@ -112,6 +119,7 @@ export async function generatePreview(opts: {
   /** OpenRouter-совместимый API, по умолчанию https://openrouter.ai/api/v1. */
   baseUrl?: string;
 }): Promise<PreviewResult> {
+  if (opts.models.length === 0) throw new Error("превью: не задана ни одна модель");
   const attempts = opts.attempts ?? 3;
   const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   let costUsd = 0;

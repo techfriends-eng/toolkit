@@ -48,3 +48,8 @@ test("closeCard: пометка в конце, entities сохранены, кн
   assert.deepEqual(calls[0].params.reply_markup, { inline_keyboard: [] });
   assert.equal("parse_mode" in calls[0].params, false);
 });
+
+test("id, который parseCallback отбросит, — ошибка сразу, а не мёртвая кнопка", () => {
+  assert.throws(() => callbackData("pick", "ok", "a.b"), /не разберётся/);
+  assert.throws(() => callbackData("pick", "ok", "a:b"), /не разберётся/);
+});

@@ -129,3 +129,43 @@ test("fetchText: оба адреса хоста недоступны — в ош
     /ECONNREFUSED 127\.0\.0\.1.*ECONNREFUSED 127\.0\.0\.2/,
   );
 });
+
+test("fetchText: сверх maxBytes ответ не скачивается", async () => {
+  let sent = 0;
+  const { port } = await site((_req, res) => {
+    const timer = setInterval(() => {
+      sent += 65536;
+      res.write("a".repeat(65536));
+    }, 5);
+    res.on("close", () => clearInterval(timer));
+  });
+  // Ответ без конца: чтение целиком упёрлось бы в таймаут.
+  const text = await fetchText(`http://127.0.0.1:${port}/`, 3000, 100_000, dns({}));
+  assert.equal(text.length, 100_000);
+  assert.ok(sent < 5_000_000, `сервер отдал ${sent}`);
+});
+
+test("fetchText: windows-1251 из заголовка, meta и XML; обрезка не рвёт букву", async () => {
+  const cp1251 = Buffer.from([0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2]); // «Привет»
+  const { port } = await site((req, res) => {
+    if (req.url === "/header") res.setHeader("content-type", "text/html; charset=windows-1251");
+    if (req.url === "/meta") res.write('<meta charset="windows-1251">');
+    if (req.url === "/xml") res.write('<?xml version="1.0" encoding="windows-1251"?>');
+    res.end(req.url === "/utf8" ? "Привет" : cp1251);
+  });
+  const get = (path: string, max?: number) =>
+    fetchText(`http://127.0.0.1:${port}${path}`, 3000, max, dns({}));
+  for (const path of ["/header", "/meta", "/xml"]) assert.match(await get(path), /Привет$/, path);
+  assert.equal(await get("/utf8", 5), "Пр");
+});
+
+test("fetchText: обрыв на теле называет адрес", async () => {
+  const { port } = await site((_req, res) => {
+    res.setHeader("content-length", "1000");
+    res.write("начало", () => res.destroy());
+  });
+  const url = `http://127.0.0.1:${port}/x`;
+  await assert.rejects(fetchText(url, 3000, undefined, dns({})), (e: Error) =>
+    e.message.includes(url),
+  );
+});

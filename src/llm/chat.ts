@@ -63,7 +63,9 @@ export type ChatClient = {
 
 type Payload = {
   model?: string;
-  choices?: { message?: { content?: string }; finish_reason?: string }[];
+  /** OpenRouter: сбой провайдера после начала ответа приходит с HTTP 200, код — внутри. */
+  error?: { code?: unknown; message?: unknown };
+  choices?: { message?: { content?: unknown }; finish_reason?: string }[];
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
@@ -200,12 +202,32 @@ export function createChat(opts: {
       }
       return { result: null, retry: RETRYABLE(res.status) };
     }
-    const payload = (await res.json()) as Payload;
+    let payload: Payload;
+    try {
+      payload = ((await res.json()) ?? {}) as Payload;
+    } catch (err) {
+      // Обрыв или таймаут на теле, HTML вместо JSON: тот же случайный сбой, что и до заголовков.
+      log(`bad response body: ${(err as Error).message}`);
+      return { result: null, retry: true };
+    }
     const choice = payload.choices?.[0];
-    const text = choice?.message?.content?.trim();
+    const content = choice?.message?.content;
+    // Часть провайдеров отдаёт текст массивом частей `[{ type: "text", text }]`.
+    const parts = Array.isArray(content) ? (content as { text?: unknown }[]) : [];
+    const joined = parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("");
+    const text = (typeof content === "string" ? content : joined).trim();
+    if (!text && payload.error) {
+      const status = Number(payload.error.code) || 502;
+      const body = String(payload.error.message ?? "").slice(0, BODY_LIMIT);
+      log(`HTTP 200, error ${status}${body ? `: ${body}` : ""}`);
+      if (throwOn.has(status)) {
+        return { result: null, retry: false, error: new ChatHttpError(status, body) };
+      }
+      return { result: null, retry: RETRYABLE(status) };
+    }
     const u = payload.usage ?? {};
     const result: ChatResult = {
-      text: text ?? "",
+      text,
       model: payload.model || req.model,
       finishReason: choice?.finish_reason ?? "stop",
       usage: {

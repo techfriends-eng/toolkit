@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { createWp, WpError } from "./client.ts";
 
@@ -231,4 +233,60 @@ test("trashEntry: DELETE без force; статус не trash — WpError", asy
   assert.equal(f.calls[0].init.method, "DELETE");
   assert.equal(f.calls[0].url, "https://x/wp-json/wp/v2/encyclopedia/4");
   await assert.rejects(wp.trashEntry(4, creds), WpError);
+});
+
+test("entryDates: записей ровно 100 — ответ 400 на странице 2 это конец списка", async () => {
+  const f = fakeFetch([
+    { status: 200, body: Array.from({ length: 100 }, () => ({ date_gmt: "2026-12-01T00:00:00" })) },
+    { status: 400, body: { code: "rest_post_invalid_page_number", message: "…" } },
+  ]);
+  const wp = createWp({ baseUrl: "https://x", fetch: f.impl });
+  assert.equal((await wp.entryDates("2026-01-01T00:00:00", creds)).length, 100);
+});
+
+test("правка по адресу с редиректом — ошибка, а не прежняя запись под видом новой", async () => {
+  const seen: string[] = [];
+  const server = createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    if (!req.url?.startsWith("/new")) {
+      res.writeHead(301, { location: `/new${req.url}` }).end();
+      return;
+    }
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ id: 5, link: "L", slug: "s", status: "publish" }));
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  try {
+    const wp = createWp({
+      baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    });
+    await assert.rejects(
+      wp.updateEntry(5, { contentHtml: "<p>новое</p>" }, creds),
+      (e: unknown) => e instanceof WpError && e.status === 301,
+    );
+    assert.deepEqual(seen, ["POST /wp-json/wp/v2/posts/5"]);
+    // Чтение по редиректу ходит, как раньше.
+    assert.equal((await wp.getEntryStatus(5, creds)).status, "publish");
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+});
+
+test("findEntry: объект вместо списка — ошибка, а не «записи нет»", async () => {
+  const f = fakeFetch([{ status: 200, body: { message: "maintenance" } }]);
+  await assert.rejects(
+    createWp({ baseUrl: "https://x", fetch: f.impl }).findEntry("s", creds),
+    WpError,
+  );
+});
+
+test("updateEntry: tags [] снимает метки, без tags они не трогаются", async () => {
+  const one = { status: 200, body: { id: 5 } };
+  const f = fakeFetch([one, one]);
+  const wp = createWp({ baseUrl: "https://x", fetch: f.impl });
+  await wp.updateEntry(5, { contentHtml: "c", tags: [] }, creds);
+  await wp.updateEntry(5, { contentHtml: "c" }, creds);
+  assert.deepEqual(JSON.parse(String(f.calls[0].init.body)).tags, []);
+  assert.equal("tags" in JSON.parse(String(f.calls[1].init.body)), false);
 });

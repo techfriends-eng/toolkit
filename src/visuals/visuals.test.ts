@@ -296,3 +296,52 @@ test("localRunner: команда в заданном каталоге, код �
   assert.equal(run("echo boom >&2; exit 3").rc, 3);
   assert.match(run("echo boom >&2; exit 3").out, /boom/);
 });
+
+test("превью: ссылка https вместо data URI — не картинка", async () => {
+  const reply = {
+    choices: [{ message: { images: [{ image_url: { url: "https://cdn.example/a.png" } }] } }],
+  };
+  await assert.rejects(
+    generatePreview({
+      apiKey: "k",
+      models: ["m"],
+      prompt: "p",
+      attempts: 1,
+      fetch: (async () => new Response(JSON.stringify(reply))) as unknown as typeof fetch,
+    }),
+    (e: unknown) => e instanceof PreviewFailed && /cdn\.example/.test(e.message),
+  );
+});
+
+test("превью: пустой список моделей — ошибка до платного запроса", async () => {
+  let calls = 0;
+  const impl = (async () => (calls++, new Response("{}"))) as unknown as typeof fetch;
+  await assert.rejects(
+    generatePreview({ apiKey: "k", models: [], prompt: "p", attempts: 1, fetch: impl }),
+    /ни одна модель/,
+  );
+  assert.equal(calls, 0);
+});
+
+test("finalizePreview: тот же файл на входе и выходе не удаляется", () => {
+  let cmd = "";
+  finalizePreview((c) => ((cmd = c), { rc: 0, out: "" }), "./a.png", "a.png", OPTS);
+  assert.doesNotMatch(cmd, /rm -f/);
+});
+
+test("имена с пробелом и скобками доходят до команд целиком", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vis-"));
+  const name = "схема (1) $HOME.png";
+  let cmd = "";
+  renderScheme((c) => ((cmd = c), { rc: 0, out: "" }), dir, name, "graph LR\na-->b", OPTS);
+  // Команды подменены: печатают свои аргументы по одному в строке.
+  const show = `mmdc() { printf '%s\\n' "$@"; }; convert() { printf '%s\\n' "$@"; }; exiftool() { :; }; rm() { :; }; `;
+  const lines = localRunner(dir)(show + cmd).out.split("\n");
+  for (const f of [`${name}.mmd`, `${name}.png`, name]) assert.ok(lines.includes(f), f);
+});
+
+test("localRunner: вышло время — в выводе причина, а не пустота", () => {
+  const r = localRunner(tmpdir(), 100)("sleep 5");
+  assert.notEqual(r.rc, 0);
+  assert.match(r.out, /ETIMEDOUT/);
+});

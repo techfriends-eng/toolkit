@@ -45,7 +45,7 @@ export type UpdateEntryInput = {
   excerpt?: string;
   /** Обложка. Не задана — обложка записи остаётся как есть. */
   featuredMedia?: number;
-  /** Метки (id). Заданы — заменяют метки записи целиком. */
+  /** Метки (id). Заданы — заменяют метки записи целиком, `[]` снимает все. */
   tags?: number[];
   meta?: Record<string, string>;
 };
@@ -88,6 +88,9 @@ export function createWp(opts: {
   ): Promise<{ status: number; text: string }> {
     const res = await doFetch(`${base}/wp-json/wp/v2/${path.replace(/^\/+/, "")}`, {
       ...init,
+      // За 301 и 302 (http→https, www) fetch повторяет POST как GET: WordPress отдаёт прежнюю запись с кодом 200,
+      // и несостоявшаяся правка выглядит успехом. Запись по редиректу не ходит: код 3xx станет WpError.
+      ...(init.method === "POST" || init.method === "DELETE" ? { redirect: "manual" } : {}),
       headers: {
         Accept: "application/json",
         ...(creds ? { Authorization: authHeader(creds) } : {}),
@@ -117,7 +120,9 @@ export function createWp(opts: {
 
   function firstEntry(text: string, what: string, status: number): WpEntry | null {
     const rows = parseJson(text, what, status);
-    if (!Array.isArray(rows) || rows.length === 0) return null;
+    // Объект вместо списка — не «записи нет»: по такому ответу вызывающий создал бы дубль.
+    if (!Array.isArray(rows)) throw new WpError(`${what}: ответ не список`, status, text);
+    if (rows.length === 0) return null;
     return toEntry(rows[0] as Record<string, unknown>);
   }
 
@@ -172,7 +177,7 @@ export function createWp(opts: {
     updateEntry(id: number, input: UpdateEntryInput, creds: WpCredentials): Promise<WpEntry> {
       const payload: Record<string, unknown> = { content: input.contentHtml };
       if (input.title !== undefined) payload.title = input.title;
-      if (input.tags?.length) payload.tags = input.tags;
+      if (input.tags) payload.tags = input.tags;
       if (input.excerpt) payload.excerpt = input.excerpt;
       if (input.featuredMedia) payload.featured_media = input.featuredMedia;
       if (input.meta && Object.keys(input.meta).length > 0) payload.meta = input.meta;
@@ -261,6 +266,9 @@ export function createWp(opts: {
           `&after=${encodeURIComponent(afterIso)}&_fields=date_gmt`;
         const { status, text } = await wpFetch(q, creds);
         const rows = parseJson(text, "entryDates", status);
+        // Записей ровно 100, 200…: страницы за последней у WordPress нет, он отвечает 400.
+        if (page > 1 && (rows as { code?: string })?.code === "rest_post_invalid_page_number")
+          return dates;
         if (status !== 200 || !Array.isArray(rows)) throw new WpError("entryDates", status, text);
         for (const r of rows as { date_gmt?: string }[]) if (r.date_gmt) dates.push(r.date_gmt);
         if (rows.length < 100) return dates;
@@ -277,6 +285,8 @@ export function createWp(opts: {
       opts: { rootId: number; linkPattern: RegExp; max?: number },
     ): Promise<number[]> {
       const norm = (t: string) => ` ${t.toLowerCase().replace(/[^a-z0-9а-яё]+/g, " ")} `;
+      // С флагом g test() помнит позицию и пропускает рубрики.
+      const link = new RegExp(opts.linkPattern.source, opts.linkPattern.flags.replace(/[gy]/g, ""));
       let rows: { id: number; name: string; link?: string }[] = [];
       try {
         const res = await wpFetch("categories?per_page=100&_fields=id,name,link", null);
@@ -287,7 +297,7 @@ export function createWp(opts: {
       }
       const t = norm(text);
       const hits = rows
-        .filter((c) => c.id !== opts.rootId && opts.linkPattern.test(c.link ?? ""))
+        .filter((c) => c.id !== opts.rootId && link.test(c.link ?? ""))
         .filter((c) => {
           const n = norm(String(c.name)).trim();
           return n !== "" && t.includes(` ${n} `);
@@ -320,7 +330,6 @@ export function createWp(opts: {
       return { id: Number(raw.id), sourceUrl: String(raw.source_url ?? "") };
     },
 
-    /** Опубликована ли запись — без кредов, публичный REST видит только `publish`. */
     /**
      * id меток по именам: существующая метка (имя без учёта регистра) берётся, недостающая
      * создаётся. Порядок id совпадает с порядком имён, повторы и пустые имена отбрасываются.
@@ -382,6 +391,7 @@ export function createWp(opts: {
       return Object.keys(raw.schema?.properties?.meta?.properties ?? {}).sort();
     },
 
+    /** Опубликована ли запись — без кредов, публичный REST видит только `publish`. */
     async lookupPublished(slug: string): Promise<WpEntry | null> {
       const { status, text } = await wpFetch(
         `${type}?slug=${encodeURIComponent(slug)}&_fields=id,link,slug,status`,

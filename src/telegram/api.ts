@@ -1,4 +1,4 @@
-import { splitTelegram } from "./text.ts";
+import { splitTelegram, splitTelegramHtml } from "./text.ts";
 
 /**
  * Минимальный клиент Bot API: один `call` и `sendMessage` с темами и нарезкой.
@@ -51,20 +51,23 @@ export function createTelegram(opts: {
       body: JSON.stringify(params),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    const json = (await res.json()) as {
-      ok: boolean;
-      result?: T;
-      error_code?: number;
-      description?: string;
-    };
-    if (!json.ok) {
-      throw new TelegramError(method, json.error_code, json.description ?? `HTTP ${res.status}`);
+    const body = await res.text();
+    let json: { ok: boolean; result?: T; error_code?: number; description?: string } | null;
+    try {
+      json = JSON.parse(body);
+    } catch {
+      // 502 прокси приходит страницей HTML: код нужен вызывающему, чтобы отличить сбой от отказа.
+      throw new TelegramError(method, res.status, `HTTP ${res.status}, ответ не JSON`);
+    }
+    if (!json?.ok) {
+      throw new TelegramError(method, json?.error_code, json?.description ?? `HTTP ${res.status}`);
     }
     return json.result as T;
   }
 
   async function sendMessage(msg: SendMessage): Promise<{ messageIds: number[] }> {
-    const chunks = splitTelegram(msg.text);
+    const parseMode = msg.parseMode === undefined ? "HTML" : msg.parseMode;
+    const chunks = parseMode === "HTML" ? splitTelegramHtml(msg.text) : splitTelegram(msg.text);
     const messageIds: number[] = [];
     for (const [i, chunk] of chunks.entries()) {
       const params: Record<string, unknown> = {
@@ -75,7 +78,6 @@ export function createTelegram(opts: {
       // General не принимает message_thread_id — поле только для заданной темы.
       // handbook gotchas/telegram.md#general-topic
       if (msg.threadId) params.message_thread_id = msg.threadId;
-      const parseMode = msg.parseMode === undefined ? "HTML" : msg.parseMode;
       if (parseMode) params.parse_mode = parseMode;
       if (msg.replyMarkup && i === chunks.length - 1) params.reply_markup = msg.replyMarkup;
       const sent = await call<{ message_id: number }>("sendMessage", params);

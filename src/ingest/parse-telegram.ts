@@ -1,3 +1,4 @@
+import { decodeEntities } from "./entities.ts";
 import type { FeedItem } from "./parse-feed.ts";
 
 /**
@@ -7,22 +8,7 @@ import type { FeedItem } from "./parse-feed.ts";
  * <a href>, так что достаточно посмотреть на href, не выбирая формат текста).
  * Если внешней ссылки нет, пост сам себе материал — url это постоянная
  * ссылка на сообщение.
- *
- * decodeEntities не переиспользован из parse-feed.ts: та функция не
- * экспортирована и тянет за собой рантайм-импорт через алиас "@/", который
- * не резолвится при прямом прогоне теста через node --experimental-strip-types
- * (алиас понимает только Vite). Дублировать 4 строки дешевле, чем городить
- * относительные импорты в parse-feed.ts.
  */
-function decodeEntities(value: string): string {
-  return value
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ");
-}
 
 const NON_EXTERNAL_HOST = /(^|\.)t(?:elegram)?\.(?:me|org)$/i;
 
@@ -39,7 +25,7 @@ function extractLinks(html: string): string[] {
   const re = /<a\b[^>]*href="([^"]+)"/gi;
   let match: RegExpExecArray | null;
   while ((match = re.exec(html))) {
-    const href = match[1];
+    const href = decodeEntities(match[1]);
     if (href && href.startsWith("http") && isExternalHref(href)) links.push(href);
   }
   return links;
@@ -66,7 +52,7 @@ export function parseTelegramChannel(html: string, channel: string): FeedItem[] 
     seen.add(post);
 
     const textBlock = part.match(
-      /<div class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/,
+      /<div class="tgme_widget_message_text(?![^"]*js-message_reply_text)[^"]*"[^>]*>([\s\S]*?)<\/div>/,
     )?.[1];
     if (!textBlock) continue; // медиа без подписи — нечего показать
 
