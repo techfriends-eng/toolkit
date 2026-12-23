@@ -35,6 +35,9 @@ grep -q message_thread_id "$CURL_ARGS" && bad "General: тема не должн
 url_is() { [ "$(cat "$CURL_ARGS.conf")" = "url = \"$1\"" ] && ! grep -q '/bot' "$CURL_ARGS"; }
 url_is "https://api.telegram.org/botT/sendMessage" && ok "URL метода" || bad "URL метода"
 
+TG_TOKEN=$'T\nurl = "x' tg_send_text x >/dev/null
+[ "$(wc -l <"$CURL_ARGS.conf")" = 1 ] && ok "перевод строки в токене не начинает опцию curl" || bad "токен с переводом строки"
+
 TG_THREAD_ID=620 tg_send_text 'x' 7 >/dev/null
 args_have "message_thread_id=620" && args_have "reply_to_message_id=7" && ok "тема и реплай" || bad "тема и реплай"
 

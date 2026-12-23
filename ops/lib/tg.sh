@@ -34,6 +34,7 @@ _tg_url() { # _tg_url METHOD
 _tg_curl() { # _tg_curl URL АРГУМЕНТЫ… — адрес с токеном через stdin: argv виден в ps всем пользователям хоста
   local url=$1
   shift
+  url=${url//[$'\r\n']/} # перевод строки начал бы чужую опцию curl
   url=${url//\\/\\\\}
   printf 'url = "%s"\n' "${url//\"/\\\"}" | curl -sS -K - "$@"
 }
