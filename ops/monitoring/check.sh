@@ -260,7 +260,9 @@ fi
 
 # --- сравнение с прошлым состоянием ------------------------------------------
 mkdir -p "$STATE_DIR"
-touch "$STATE"
+# Не touch: время файла — отметка «уровни посчитаны и записаны». По нему надзор (bds-overseer) решает, жив ли
+# мониторинг; такт, который каждый раз срывался до записи, обновлял бы время старого файла и выглядел живым.
+[ -e "$STATE" ] || : >"$STATE"
 changed=""
 shadowed() { # ключ -> 0, если он под шаблоном MONITOR_SHADOW
   local pat
@@ -271,9 +273,7 @@ shadowed() { # ключ -> 0, если он под шаблоном MONITOR_SHAD
   for pat in "${pats[@]}"; do case "$1" in $pat) return 0 ;; esac; done
   return 1
 }
-: >"$STATE_DIR/state.new"
 for k in "${!SEV[@]}"; do
-  echo "$k=${SEV[$k]}" >>"$STATE_DIR/state.new"
   prev=$(grep -m1 "^$k=" "$STATE" 2>/dev/null | cut -d= -f2)
   cur=${SEV[$k]}
   [ "$prev" = "$cur" ] && continue
@@ -292,8 +292,18 @@ for k in "${!SEV[@]}"; do
 ${line}"
   fi
 done
-sort "$STATE_DIR/state.new" -o "$STATE"
-rm -f "$STATE_DIR/state.new"
+# Замена целиком: на полном диске `sort -o` обрезал бы прежний файл, и пустое состояние получило бы свежее время.
+state_saved=1
+if ! { for k in "${!SEV[@]}"; do echo "$k=${SEV[$k]}"; done | sort >"$STATE_DIR/state.new" &&
+  mv -f "$STATE_DIR/state.new" "$STATE"; }; then
+  state_saved=0
+  rm -f "$STATE_DIR/state.new"
+  worst=crit
+  logger -t monitoring "${NAME}: состояние проверок не записано в ${STATE}"
+  changed="${changed}
+🔴 state: состояние проверок не записано, надзор видит прежнее
+    → df -h ${STATE_DIR}"
+fi
 
 # --- история в Postgres ------------------------------------------------------
 # ingest_age_h заполняет проверка stack-radar; на хосте без неё — null.
@@ -321,7 +331,8 @@ SQL
 
 # --- состояние в health.check_state (MON-08) ----------------------------------
 # На auto08 это делает надзор (overseer health); хост без надзора отдаёт SQL своей команде-приёмнику.
-if [ -n "${MONITORING_STATE_SINK:-}" ]; then
+# Состояние не записано — не выгружаем: старые уровни получили бы свежее время, и хост выглядел бы живым.
+if [ -n "${MONITORING_STATE_SINK:-}" ] && [ "$state_saved" = 1 ]; then
   # shellcheck source=/dev/null  # рядом с check.sh
   . "$(dirname "$0")/statesink.sh"
   if ! sink_err=$(state_sink_push "${MONITORING_HOST:-$NAME}" "$STATE" "$(hostload_sql "$STATE_DIR/hostload")" 2>&1); then

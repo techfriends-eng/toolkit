@@ -85,4 +85,26 @@ pkill -P "$pid" 2>/dev/null
 kill "$pid" 2>/dev/null
 wait "$pid" 2>/dev/null
 
+# Время state-файла — отметка записанного такта: по нему надзор судит, жив ли мониторинг. Такт, сорванный до записи,
+# и такт, который не смог записать, прежний файл не освежают и не обрезают, приёмнику старое состояние не отдают.
+rm -rf "$tmp/state" "$tmp/sent" "$tmp/sql"
+mkdir -p "$tmp/state" "$tmp/nologger" "$tmp/nosort"
+stale() { printf 'disk=ok\n' >"$tmp/state/state" && touch -d '3 days ago' "$tmp/state/state" && rm -f "$tmp/sent" "$tmp/sql"; }
+untouched() { [ "$(cat "$tmp/state/state")" = disk=ok ] && [ $(($(date +%s) - $(stat -c %Y "$tmp/state/state"))) -gt 86400 ]; }
+# shellcheck disable=SC2016
+printf '#!/usr/bin/env bash\nkill -9 "$PPID"\n' >"$tmp/nologger/logger"
+printf '#!/usr/bin/env bash\necho "sort: write failed: No space left on device" >&2\nexit 2\n' >"$tmp/nosort/sort"
+chmod +x "$tmp/nologger/logger" "$tmp/nosort/sort"
+stale
+run PATH="$tmp/nologger:$PATH" MONITOR_SHADOW="*" >/dev/null 2>&1
+untouched && ok "такт, убитый до записи state, время файла не обновил" || bad "убитый такт" "$(ls -l "$tmp/state") $(cat "$tmp/state/state")"
+stale
+out=$(run PATH="$tmp/nosort:$PATH")
+untouched && ok "state не записан: прежний файл цел, время старое" || bad "запись state" "$(ls -l "$tmp/state") $(cat "$tmp/state/state")"
+[ ! -e "$tmp/sql" ] && ok "state не записан: приёмнику не отдан" || bad "приёмник без записи" "$(cat "$tmp/sql")"
+[[ $out == worst=crit* ]] && grep -qs 'состояние проверок не записано' "$tmp/sent" && ok "state не записан: тревога" || bad "тревога о записи" "$out $(cat "$tmp/sent" 2>/dev/null)"
+stale
+run >/dev/null
+! untouched && [ $(($(date +%s) - $(stat -c %Y "$tmp/state/state"))) -lt 60 ] && ok "удачный такт время файла обновляет" || bad "удачный такт" "$(ls -l "$tmp/state")"
+
 [ "$fails" = 0 ] && echo "все тесты прошли" || { echo "провалов: $fails"; exit 1; }
