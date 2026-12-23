@@ -101,7 +101,10 @@ hostload_check() {
     # Общий предел: после минуты сбора новых хостов в этом такте не опрашиваем.
     if [ "$(cat "$dir/$name.hour" 2>/dev/null)" != "$((now / 3600))" ] && [ $((SECONDS - t0)) -lt 60 ]; then
       echo "$((now / 3600))" >"$dir/$name.hour"
-      out=$( { declare -f hostload_collect; echo "hostload_collect $since"; } | timeout -k 5 25 bash -c "$cmd" 2>/dev/null | hostload_rows "$name")
+      { declare -f hostload_collect; echo "hostload_collect $since"; } | timeout -k 5 25 bash -c "$cmd" 2>/dev/null >"$STATE_DIR/hostload.remote"
+      # Через файл: фоновый потомок команды держал бы канал открытым и после её выхода.
+      out=$(hostload_rows "$name" <"$STATE_DIR/hostload.remote")
+      rm -f "$STATE_DIR/hostload.remote"
       if [ -n "$out" ]; then printf '%s\n' "$out" >"$dir/$name"; else rm -f "$dir/$name"; fi
     fi
     [ ! -s "$dir/$name" ] || cat "$dir/$name" >>"$STATE_DIR/hostload.new"

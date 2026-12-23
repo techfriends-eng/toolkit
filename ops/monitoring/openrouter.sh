@@ -14,18 +14,20 @@
 # GET /api/v1/credits отдаёт total_credits и total_usage аккаунта. По документации OpenRouter для него
 # нужен management-ключ; обычный ключ на части аккаунтов тоже проходит. Ответ 401/403 — warn с подсказкой.
 
-# Ключ из файла: строка OPENROUTER_API_KEY=… (кавычки снимаются) или первая непустая строка.
+# Ключ из файла: строка OPENROUTER_API_KEY=… (кавычки и « # комментарий» снимаются) или строка из одного ключа
+# sk-or-…. Любую другую строку не берём: в env проекта это был бы чужой секрет, и он ушёл бы на openrouter.ai.
 or_key() {
   local f=$1 line
   line=$(grep -m1 -E '^(export +)?OPENROUTER_API_KEY=' "$f" 2>/dev/null)
   if [ -n "$line" ]; then
     line=${line#*=}
+    line=$(sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//' <<<"$line")
     line=${line%\"}
     line=${line#\"}
     line=${line%\'}
     line=${line#\'}
   else
-    line=$(grep -m1 -v '^[[:space:]]*$' "$f" 2>/dev/null)
+    line=$(grep -m1 -E '^[[:space:]]*sk-or-[A-Za-z0-9_-]+[[:space:]]*$' "$f" 2>/dev/null)
   fi
   printf '%s' "$line" | tr -d '[:space:]'
 }

@@ -36,6 +36,7 @@ feeds_check() {
   local site feeds errs codes age pct warn_pct max_age rows
   warn_pct=${FEEDS_WARN_PCT:-50}
   [[ $warn_pct =~ ^[0-9]{1,3}$ ]] || warn_pct=50
+  warn_pct=$((10#$warn_pct)) # 08 — не восьмеричное число
   max_age=${FEEDS_MAX_AGE_H:-72}
   [[ $max_age =~ ^[0-9]{1,5}$ ]] || max_age=72
   if ! [[ ${FEEDS_DB:-} =~ ^[A-Za-z0-9_-]+$ ]]; then

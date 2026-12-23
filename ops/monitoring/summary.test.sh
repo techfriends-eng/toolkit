@@ -73,5 +73,11 @@ has "$out" "⏱ Джобы — 9/10 в срок" && ok "джобы 9/10" || bad 
 has "$out" "диск 34%" && bad "диск в warn не должен быть в группе" || ok "warn не дублируется в группе"
 has "$out" "🧩 Прочее — new_check: что-то" && ok "неизвестная проверка — в «Прочее»" || bad "«Прочее»"
 
+glob=$(mktemp -d)
+touch "$glob/pick_file"
+g=$(cd "$glob" && summary_group_of pick_flow)
+[ "$g" = "🎯 Отбор" ] && ok "шаблон группы не раскрыт именами файлов" || bad "шаблон группы: $g"
+rm -rf "$glob"
+
 [ "$fails" = 0 ] && echo "все тесты прошли" || echo "провалов: $fails"
 exit "$fails"

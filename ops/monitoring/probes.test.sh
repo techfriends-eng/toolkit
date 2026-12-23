@@ -347,6 +347,9 @@ is "ленты: 16 из 18" feeds_down:bds warn
 is "ленты: без ошибок" feeds_down:python ok
 is "ленты: ровно половина — не warn" feeds_down:half ok
 [ -z "${SEV[feeds_down:kafka]:-}" ] && ok "ленты: нечисловая строка пропущена" || bad "ленты: нечисловая строка пропущена" "${SEV[feeds_down:kafka]}"
+reset
+FEEDS_WARN_PCT=08 feeds_check 2>"$tmp/feeds.err"
+[ "${SEV[feeds_down:bds]:-}" = warn ] && [ ! -s "$tmp/feeds.err" ] && ok "ленты: порог 08 — не восьмеричный" || bad "ленты: порог 08" "$(cat "$tmp/feeds.err")"
 feeds_rows() { return 1; }
 reset
 feeds_check

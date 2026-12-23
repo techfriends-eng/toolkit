@@ -21,6 +21,7 @@ cat >"$tmp/bin/curl" <<'CURL'
 n=$(($(cat "$T/n" 2>/dev/null || echo 0) + 1))
 echo "$n" >"$T/n"
 printf '%s\n' "$@" >"$T/call$n"
+case " $* " in *" -K - "*) cat >"$T/conf$n" ;; esac
 line=$(sed -n "${n}p" "$T/replies")
 [ -n "$line" ] || line=$(tail -n 1 "$T/replies")
 code=${line%% *}
@@ -39,7 +40,7 @@ chmod +x "$tmp/bin"/*
 run() { # <ответы> <аргументы alert.sh…>
   printf '%s\n' "$1" >"$tmp/replies"
   shift
-  rm -f "$tmp"/n "$tmp"/call* "$tmp/journal"
+  rm -f "$tmp"/n "$tmp"/call* "$tmp"/conf* "$tmp/journal"
   env -u ALERT_PROXY -u BDS_TOPIC_LOGS T="$tmp" PATH="$tmp/bin:$PATH" MONITORING_ENV_FILE="" ALERT_RETRY_SLEEP=0 \
     ALERT_STAMP_DIR="$tmp/stamps" TELEGRAM_BOT_TOKEN=TOKEN:1 ALERT_CHAT_ID=-100 ALERT_THREAD_ID=620 \
     bash "$HERE/alert.sh" "$@" 2>"$tmp/err"
@@ -49,6 +50,8 @@ calls() { cat "$tmp/n" 2>/dev/null || echo 0; }
 
 run '200 {"ok":true}' "" "привет"
 [ "$rc:$(calls)" = 0:1 ] && grep -q '^message_thread_id=620$' "$tmp/call1" && ok "принято с первого раза, тема передана" || bad "успех" "$rc $(calls)"
+
+grep -q 'botTOKEN:1/sendMessage' "$tmp/conf1" && ! grep -q TOKEN "$tmp/call1" && ok "токена в аргументах curl нет" || bad "токен в аргументах" "$(cat "$tmp/call1")"
 
 run $'000 -\n502 bad\n200 {"ok":true}' "" "привет"
 [ "$rc:$(calls)" = 0:3 ] && ok "сеть и 5xx повторяются" || bad "повтор" "$rc $(calls)"

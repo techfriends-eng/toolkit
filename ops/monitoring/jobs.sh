@@ -28,8 +28,25 @@ jobs_rows() {
    where s.enabled" 2>/dev/null
 }
 
+# Таблиц ещё нет (проект хоста их не создал) — проверять нечего, это не сбой.
+jobs_absent() {
+  [ "$(psql_db -c "select to_regclass('job_schedule') is null or to_regclass('job_runs') is null" 2>/dev/null)" = t ]
+}
+
 jobs_check() {
-  local job mins ago_min fails thr code sv fv val
+  local job mins ago_min fails thr code sv fv val rows
+  # Сбой запроса — не «задач нет»: с пустым списком все job:* молча исчезли бы. JOBS_UNREAD читает check.sh.
+  JOBS_UNREAD=""
+  if ! rows=$(jobs_rows); then
+    jobs_absent && return 0
+    # shellcheck disable=SC2034  # читает check.sh
+    JOBS_UNREAD=1
+    # База лежит целиком — об этом уже есть ключ pg.
+    [ -n "${PG_DOWN:-}" ] || note jobs_db warn "расписание задач не прочитано из базы $DB" \
+      "sudo -u postgres psql -d $DB -c '\\d job_schedule' -c '\\d job_runs'"
+    return 0
+  fi
+  note jobs_db ok "расписание читается"
   while IFS='|' read -r job mins ago_min fails thr code; do
     [ -z "$job" ] && continue
     ago_min=${ago_min:-99999}
@@ -63,5 +80,5 @@ jobs_check() {
 
     note "job:$job" "$sv" "$val" \
       "sudo -u postgres psql -d $DB -c \"select * from job_runs where job='$job' order by id desc limit 5\""
-  done < <(jobs_rows)
+  done <<<"$rows"
 }

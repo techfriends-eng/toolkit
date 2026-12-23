@@ -87,7 +87,7 @@ AGENT_QUEUE_CRON_USERS="ubuntu" agenthost_check
 
 # Свежесть agent-tasks: обычный клон, worktree, устаревший и без fetch.
 mkdir -p "$tmp/fresh/.git" "$tmp/stale/.git" "$tmp/never/.git" "$tmp/main/.git/worktrees/wt" "$tmp/wt"
-touch "$tmp/fresh/.git/FETCH_HEAD" "$tmp/main/.git/worktrees/wt/FETCH_HEAD"
+echo sha | tee "$tmp/fresh/.git/FETCH_HEAD" "$tmp/main/.git/worktrees/wt/FETCH_HEAD" >"$tmp/stale/.git/FETCH_HEAD"
 touch -d "@$((AGENTHOST_NOW - 18000))" "$tmp/stale/.git/FETCH_HEAD"
 echo "gitdir: $tmp/main/.git/worktrees/wt" >"$tmp/wt/.git"
 reset
@@ -99,7 +99,7 @@ AGENT_TASKS_CHECKOUTS="$tmp/fresh $tmp/stale $tmp/never" agenthost_check
 # Голый клон очереди: FETCH_HEAD лежит в самом каталоге.
 mkdir -p "$tmp/bare.git/objects" "$tmp/barestale.git/objects"
 echo "ref: refs/heads/main" | tee "$tmp/bare.git/HEAD" >"$tmp/barestale.git/HEAD"
-touch "$tmp/bare.git/FETCH_HEAD"
+echo sha | tee "$tmp/bare.git/FETCH_HEAD" >"$tmp/barestale.git/FETCH_HEAD"
 touch -d "@$((AGENTHOST_NOW - 18000))" "$tmp/barestale.git/FETCH_HEAD"
 reset
 AGENT_TASKS_CHECKOUTS="$tmp/bare.git" agenthost_check
@@ -110,6 +110,16 @@ AGENT_TASKS_CHECKOUTS="$tmp/bare.git $tmp/barestale.git" agenthost_check
 reset
 AGENT_TASKS_MAX_AGE_MIN=600 AGENT_TASKS_CHECKOUTS="$tmp/stale" agenthost_check
 [ "${SEV[agent:tasks_fresh]}" = ok ] && ok "свой порог свежести" || bad "порог" "${VAL[agent:tasks_fresh]:-}"
+
+# Неудачный fetch обновляет время FETCH_HEAD, но обнуляет файл: возраст считается от последнего удачного.
+mkdir -p "$tmp/seen"
+reset
+STATE_DIR="$tmp/seen" AGENT_TASKS_CHECKOUTS="$tmp/stale $tmp/fresh" agenthost_check
+: >"$tmp/stale/.git/FETCH_HEAD"
+: >"$tmp/fresh/.git/FETCH_HEAD"
+reset
+STATE_DIR="$tmp/seen" AGENT_TASKS_CHECKOUTS="$tmp/stale $tmp/fresh" agenthost_check
+[[ ${SEV[agent:tasks_fresh]} == warn && ${VAL[agent:tasks_fresh]} == *": stale:300м" ]] && ok "неудачный fetch не освежает, один сбой не тревога" || bad "неудачный fetch" "${VAL[agent:tasks_fresh]:-}"
 
 # Отметка прохода очереди: свежая, старая, нет файла.
 touch "$tmp/tick-new"

@@ -45,9 +45,15 @@ SQL
 # Отдать SQL приёмнику. $3 — необязательный SQL следом (нагрузка по часам, hostload.sh): второй вход по ssh не нужен,
 # а состояние к его началу уже записано (команды идут отдельными транзакциями). Не дольше 30 с: зависший ssh не должен держать проверку до следующего такта.
 state_sink_push() {
-  local sql
+  local sql err rc
   sql=$(state_sink_sql "$1" "$2") || return $?
   sql="$sql${3:+
 $3}"
-  timeout "${MONITORING_STATE_SINK_TIMEOUT:-30}" bash -c "$MONITORING_STATE_SINK" <<<"$sql" >/dev/null
+  # stderr в файл, а не в канал вызывающего: фоновый потомок (мастер ssh ControlPersist) держал бы канал открытым и
+  # после выхода команды. -k — для команды, которая не слушает TERM.
+  err=$(mktemp 2>/dev/null) || err=/dev/null
+  timeout -k 5 "${MONITORING_STATE_SINK_TIMEOUT:-30}" bash -c "$MONITORING_STATE_SINK" <<<"$sql" >/dev/null 2>"$err"
+  rc=$?
+  [ "$err" = /dev/null ] || { cat "$err" >&2; rm -f "$err"; }
+  return "$rc"
 }

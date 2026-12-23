@@ -150,6 +150,21 @@ agenthost_cli_check() {
   fi
 }
 
+# Минут с последнего удачного fetch. Неудачный тоже обновляет время FETCH_HEAD, но обнуляет файл: тогда берётся
+# время, запомненное при удачном, — один сбой сети не тревога, а истёкший ключ виден через порог.
+agenthost_fetch_age() { # каталог
+  local fh seen
+  fh="$(agenthost_gitdir "$1")/FETCH_HEAD"
+  [ -e "$fh" ] || return 0
+  seen=${STATE_DIR:+$STATE_DIR/fetch.$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')}
+  if [ -s "$fh" ]; then
+    [ -z "$seen" ] || touch -r "$fh" "$seen" 2>/dev/null
+    agenthost_age_min "$fh"
+  elif [ -n "$seen" ]; then
+    agenthost_age_min "$seen"
+  fi
+}
+
 agenthost_check() {
   local base d pid age max grace orphaned=0 pending=0 where="" nodir="" u missing="" t stale=""
 
@@ -239,7 +254,7 @@ agenthost_check() {
   if [[ ${AGENT_TASKS_CHECKOUTS:-} =~ [^[:space:]] ]]; then
     max=${AGENT_TASKS_MAX_AGE_MIN:-120}
     for t in $AGENT_TASKS_CHECKOUTS; do
-      age=$(agenthost_age_min "$(agenthost_gitdir "$t")/FETCH_HEAD")
+      age=$(agenthost_fetch_age "$t")
       if [ -z "$age" ]; then
         stale="$stale $(basename "$t"):нет"
       elif [ "$age" -ge "$max" ]; then
