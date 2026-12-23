@@ -6,5 +6,6 @@
     "rootDir": "src",
     "declaration": true
   },
+  "include": ["src"],
   "exclude": ["src/**/*.test.ts", "src/**/__fixtures__"]
 }

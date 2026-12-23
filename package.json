@@ -56,7 +56,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "prepare": "npm run build",
-    "test:unit": "node --experimental-strip-types --test 'src/**/*.test.ts'",
+    "test:unit": "node --experimental-strip-types --test 'src/**/*.test.ts' 'ops/**/*.test.ts'",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . && prettier --check ."
   },
