@@ -74,3 +74,17 @@ test("ошибка миграции: имя в тексте, замок снят
   ]);
   assert.deepEqual(db.ran, ["A", "B"]);
 });
+
+test("таблица миграций не создалась: ROLLBACK снимает замок, второй запуск не ждёт", async () => {
+  const db = fakeDb();
+  const { dir, entries } = migrations({ "0001_a.sql": "A" });
+  const real = db.connect();
+  const broken = {
+    query: async (sql: string, params?: string[]) => {
+      if (sql.startsWith("CREATE TABLE")) throw new Error("permission denied");
+      return (real.query as (s: string, p?: string[]) => Promise<unknown>)(sql, params);
+    },
+  } as unknown as Parameters<typeof applyMigrations>[0];
+  await assert.rejects(applyMigrations(broken, dir, entries, quiet), /permission denied/);
+  assert.deepEqual(await applyMigrations(db.connect(), dir, entries, quiet), ["0001_a.sql"]);
+});

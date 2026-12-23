@@ -9,7 +9,7 @@ handbook: v0.1
 ## Установка
 
 ```sh
-npm install "github:techfriends-eng/toolkit#v0.29.0"
+npm install "github:techfriends-eng/toolkit#v0.30.0"
 ```
 
 Версия — это git-тег. Проект пинует точный тег, а обновление делается отдельным коммитом с прогоном гейта.

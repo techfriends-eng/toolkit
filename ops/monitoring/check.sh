@@ -305,6 +305,7 @@ if errs=$(
 ); then
   note journal "$(grade "$errs" 10 60)" "${errs} ошибок в журнале за час" "sudo journalctl -p err --since '-1 hour' --no-pager"
 else
+  errs="" # в host_checks это null, а не ноль ошибок
   note journal warn "журнал не прочитан" "sudo journalctl -p err --since '-1 hour' --no-pager"
 fi
 
@@ -452,7 +453,7 @@ do \$\$ begin
     (select pg_get_userbyid(datdba) from pg_database where datname = current_database()));
 end \$\$;
 insert into host_checks (worst, disk_pct, mem_avail_mb, ingest_age_h, cert_days_left, console_code, journal_errors)
-values ('$worst', ${disk:-null}, ${mem:-null}, ${ingest_age_h:-null}, ${left:-null}, '${code}', $errs);
+values ('$worst', ${disk:-null}, ${mem:-null}, ${ingest_age_h:-null}, ${left:-null}, '${code}', ${errs:-null});
 SQL
 
 # Нагрузка по часам уходит тем же вызовом из файла прошлого такта: сбор идёт последним (ниже), тревоги его не ждут.
@@ -504,7 +505,7 @@ if [ -n "${HC_PING_URL:-}" ]; then
     logger -t monitoring "${NAME}: внешний свидетель не принял пинг (curl $?), проверьте HC_PING_URL"
 fi
 
-echo "worst=$worst disk=${disk}% mem=${mem}MB ingest=${ingest_age_h:-?}h cert=${left:-?}d console=${code:-?} errs=$errs"
+echo "worst=$worst disk=${disk}% mem=${mem}MB ingest=${ingest_age_h:-?}h cert=${left:-?}d console=${code:-?} errs=${errs:-?}"
 
 # --- нагрузка по часам --------------------------------------------------------
 exec 9>&-
