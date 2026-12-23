@@ -87,7 +87,7 @@ test("слова автора, похожие на разметку, из заг
     ["The &lt;br&gt; tag is not a paragraph", "The <br> tag is not a paragraph"],
     ["Stop using &lt;b&gt; and &lt;i&gt;", "Stop using <b> and <i>"],
     ["Deprecating &lt;a ping&gt;", "Deprecating <a ping>"],
-    ["Entity &amp;amp; explained", "Entity &amp; explained"],
+    ["Entity &amp;amp; explained", "Entity & explained"],
     ["a &constructor; b", "a &constructor; b"],
   ])
     assert.equal(item(raw).title, want);
@@ -109,4 +109,19 @@ test('Atom type="html": второй слой сущностей раскрыт'
   );
   assert.equal(item.title, "AT&T <3");
   assert.equal(item.summary, "a < b");
+});
+
+test("анонс без тегов: второй слой сущностей раскрыт, сравнение цело", () => {
+  const [item] = parseFeed(
+    `<rss><item><title>T</title><link>https://x/1</link>
+     <description>It&amp;#8217;s AT&amp;amp;T &amp;quot;now&amp;quot;&amp;nbsp;ok, a &lt; b</description></item></rss>`,
+  );
+  assert.equal(item.summary, 'It’s AT&T "now" ok, a < b');
+});
+
+test("враждебный заголовок не занимает процесс", () => {
+  const deep = "&lt;b&gt;".repeat(30_000) + "x" + "&lt;/b&gt;".repeat(30_000);
+  const start = performance.now();
+  parseFeed(`<rss><item><title>${deep}</title><link>https://x/1</link></item></rss>`);
+  assert.ok(performance.now() - start < 1000);
 });

@@ -68,6 +68,11 @@ test("ответ не JSON — TelegramError с кодом HTTP", async () => {
     token: "T",
     fetch: (async () => new Response("<html>", { status: 502 })) as unknown as typeof fetch,
   });
+  const empty = createTelegram({
+    token: "T",
+    fetch: (async () => new Response("null")) as unknown as typeof fetch,
+  });
+  await assert.rejects(empty.call("getMe"), TelegramError);
   await assert.rejects(
     tg.call("getMe"),
     (e: unknown) => e instanceof TelegramError && e.code === 502,

@@ -66,7 +66,7 @@ export function createTopicMatcher<T extends string>(
       return topics.filter(
         (topic) =>
           single[topic].some((p) => p.test(head)) ||
-          countMatches(body, patterns[topic]) >= minBodyHits,
+          countMatches(body, single[topic]) >= minBodyHits,
       );
     },
 

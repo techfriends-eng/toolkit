@@ -49,3 +49,8 @@ test("шаблон с флагом g: одна и та же новость да�
     assert.deepEqual(g.profileHits({ title: "Kafka" }), ["kafka"], `вызов ${i + 1}`);
   }
 });
+
+test("шаблон с флагом y считает упоминания во всём теле", () => {
+  const y = createTopicMatcher({ kafka: [/kafka/iy] });
+  assert.deepEqual(y.profileHits({ title: "x", body: "про kafka и kafka" }), ["kafka"]);
+});

@@ -22,67 +22,59 @@ export function stripHtml(html: string): string {
   );
 }
 
-function innerXml(block: string, tag: string): string[] {
-  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, "gi");
-  const out: string[] = [];
+type Element = { text: string; type: string; cdata: boolean };
+
+function elements(block: string, tag: string): Element[] {
+  const re = new RegExp(`<${tag}(\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, "gi");
+  const out: Element[] = [];
   let match: RegExpExecArray | null;
   while ((match = re.exec(block))) {
-    const raw = match[1] ?? "";
+    const raw = match[2] ?? "";
+    const type = match[1]?.match(/\stype\s*=\s*["']([\w/+-]+)["']/i)?.[1].toLowerCase() ?? "";
     // «]]>» внутри текста лента режет на две секции CDATA подряд: берём все.
     const cdata = [...raw.matchAll(/<!\[CDATA\[([\s\S]*?)\]\]>/gi)];
-    out.push(cdata.length > 0 ? cdata.map((m) => m[1]).join("") : raw);
+    const text = cdata.length > 0 ? cdata.map((m) => m[1]).join("") : raw;
+    out.push({ text, type, cdata: cdata.length > 0 });
   }
   return out;
 }
 
-function firstText(block: string, tags: string[]): string {
+function firstElement(block: string, tags: string[]): Element | null {
   for (const tag of tags) {
-    const values = innerXml(block, tag);
-    if (values[0]) return stripHtml(values[0]).trim();
+    const [first] = elements(block, tag);
+    if (first?.text) return first;
   }
-  return "";
+  return null;
 }
 
-/** `type` элемента Atom: text, html, xhtml; в RSS его нет. */
-function typeOf(block: string, tag: string): string {
-  const attr = new RegExp(`<${tag}\\s[^>]*\\btype=["']([\\w/]+)["']`, "i");
-  return block.match(attr)?.[1].toLowerCase() ?? "";
+function firstText(block: string, tags: string[]): string {
+  return stripHtml(firstElement(block, tags)?.text ?? "").trim();
 }
 
-const INLINE = "a|b|i|em|strong|code|span|sub|sup";
-const PAIRED_TAG = new RegExp(`<(${INLINE})(?:\\s[^<>]*)?>([^<>]*)</\\1>`, "g");
-
-/**
- * Заголовок одной строкой. Разметкой считается только пара тегов или type="html": одиночный `<br>`, `<a ping>`,
- * `List<T>` в заголовке — слова автора. Числовая сущность вторым слоем (`&amp;#8217;`) — всегда след кодирования.
- */
-function titleText(block: string): string {
-  const once = firstText(block, ["title"]);
-  let title = once;
-  for (let before = ""; before !== title;) {
-    before = title;
-    title = title.replace(PAIRED_TAG, "$2");
-  }
-  if (typeOf(block, "title") === "html") title = decodeEntities(title);
-  else title = title.replace(/&#\w+;/g, decodeEntities);
-  return title.replace(/\s+/g, " ").trim();
-}
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /** Признаки разметки в раскрытом тексте; `a < b и c > d` под них не подходит. */
 const MARKUP = /<\/[a-z][a-z0-9]*\s*>|<(?:br|hr|p|img)\b[^<>]*>/i;
+const PAIRED_TAG = /<(a|b|i|em|strong|code|span|sub|sup)(?:\s[^<>]*)?>([^<>]*)<\/\1>/g;
 
-/** HTML элемента. Без CDATA разметка приходит сущностями (`&lt;p&gt;`): снимаем слой XML. */
-function firstHtml(block: string, tags: string[]): string {
-  for (const tag of tags) {
-    const values = innerXml(block, tag);
-    if (!values[0]) continue;
-    const html = values[0].trim();
-    // Уже с тегами (CDATA, type="xhtml") — сущности внутри означают текст, а не разметку.
-    if (/<[a-z!/]/i.test(html) || typeOf(block, tag) === "text") return html;
-    const decoded = decodeEntities(html);
-    return typeOf(block, tag) === "html" || MARKUP.test(decoded) ? decoded : html;
+/**
+ * Текст элемента ленты. Внутри CDATA и рядом с настоящими тегами — обычный HTML. Без них разметка приходит
+ * сущностями (`&lt;p&gt;`), и по самой ленте её не отличить от слов автора (`a &lt; b`, `List&lt;T&gt;`): теги
+ * снимаются, только если type="html" или текст похож на разметку. Для заголовка разметка — это пара тегов.
+ */
+function plainText(el: Element | null, isTitle = false): string {
+  if (!el) return "";
+  if (el.cdata || /<[a-z!/]/i.test(el.text)) return stripHtml(el.text);
+  let text = decodeEntities(el.text);
+  if (el.type === "text") return oneLine(text);
+  if (el.type === "html" || (!isTitle && MARKUP.test(text))) return stripHtml(text);
+  if (isTitle) {
+    // Вложенность глубже трёх в заголовке — мусор; без предела проходов чужая лента заняла бы процесс.
+    text = text.slice(0, 2000);
+    for (let i = 0; i < 3; i++) text = text.replace(PAIRED_TAG, "$2");
   }
-  return "";
+  // Второй слой: ленты часто кодируют готовый HTML ещё раз (`&amp;#8217;`, `&amp;nbsp;`).
+  return oneLine(decodeEntities(text));
 }
 
 function atomHref(block: string): string {
@@ -121,17 +113,14 @@ export function parseFeed(xml: string): FeedItem[] {
 
   return entries
     .map((block) => {
-      const title = titleText(block);
+      const title = plainText(firstElement(block, ["title"]), true);
       const url = isAtom ? atomHref(block) : firstText(block, ["link", "guid"]) || atomHref(block);
-      const htmlBody = firstHtml(block, ["content:encoded", "content"]);
-      const summaryHtml = firstHtml(block, [
-        "description",
-        "summary",
-        "content:encoded",
-        "content",
-      ]);
-      const summary = stripHtml(summaryHtml).slice(0, 1200);
-      const body = stripHtml(htmlBody || (summary.length > 400 ? summaryHtml : "")).slice(0, 20000);
+      const bodyText = plainText(firstElement(block, ["content:encoded", "content"]));
+      const summaryText = plainText(
+        firstElement(block, ["description", "summary", "content:encoded", "content"]),
+      );
+      const summary = summaryText.slice(0, 1200);
+      const body = (bodyText || (summary.length > 400 ? summaryText : "")).slice(0, 20000);
       const publishedAt =
         parseDate(firstText(block, ["pubDate", "published", "updated", "dc:date"])) ||
         publishedAtFromUrl(url);
