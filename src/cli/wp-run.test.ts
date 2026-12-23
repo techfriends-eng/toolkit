@@ -286,3 +286,26 @@ test("trash: DELETE без force, печатает id; статус не trash �
   assert.equal(await runWpCli(noTrash.io), 1);
   assert.match(noTrash.err.join(""), /trashEntry \(HTTP 501\)/);
 });
+
+test("update и create с пустым текстом — код 2 без запроса: вышедшая статья не стирается", async () => {
+  for (const argv of [
+    ["update", "--id", "5", "--content-file", "-"],
+    ["create", "--title", "T", "--slug", "s", "--content-file", "-"],
+  ]) {
+    const h = harness([...argv, ...credArgs], [], { ...credFiles, "-": " \n" });
+    assert.equal(await runWpCli(h.io), 2);
+    assert.equal(h.calls.length, 0);
+    assert.match(h.err.join(""), /пустой текст/);
+  }
+});
+
+test("файлы кредов с CRLF", async () => {
+  const h = harness(
+    ["status", "--id", "5", ...credArgs],
+    [{ status: 200, body: { id: 5, link: "L", status: "draft" } }],
+    { "/u": "user\r\n", "/p": "aaaa bbbb\r\n" },
+  );
+  assert.equal(await runWpCli(h.io), 0);
+  const auth = (h.calls[0].init.headers as Record<string, string>).Authorization;
+  assert.equal(auth, `Basic ${Buffer.from("user:aaaa bbbb").toString("base64")}`);
+});

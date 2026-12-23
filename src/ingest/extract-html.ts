@@ -10,7 +10,35 @@ const FETCH_HEADERS = {
 };
 
 export function sanitizePgText(value: string, max = 160_000): string {
-  return value.replaceAll("\u0000", "").replace(/\r\n/g, "\n").slice(0, max);
+  const text = value.replaceAll("\u0000", "").replace(/\r\n/g, "\n").slice(0, max);
+  // Граница пришлась на середину эмодзи: одинокую половину пары не принимает jsonb.
+  return /[\uD800-\uDBFF]$/.test(text) ? text.slice(0, -1) : text;
+}
+
+/** Кодировка: заголовок ответа, затем `<?xml encoding>` или `<meta charset>`; незнакомая — UTF-8. */
+function decoderFor(contentType: string | null, bytes: Uint8Array): TextDecoder {
+  const head = new TextDecoder("latin1").decode(bytes.subarray(0, 2048));
+  const label =
+    contentType?.match(/charset=["']?([\w.:-]+)/i)?.[1] ??
+    head.match(/^\s*<\?xml[^>]*\bencoding=["']([\w.:-]+)/i)?.[1] ??
+    head.match(/<meta\b[^>]*\bcharset=["']?([\w.:-]+)/i)?.[1];
+  try {
+    return new TextDecoder(label ?? "utf-8");
+  } catch {
+    return new TextDecoder("utf-8");
+  }
+}
+
+/** Не больше `max` байт: остаток не скачивается, соединение закрывается. */
+async function readLimited(response: Response, max: number): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of response.body ?? []) {
+    chunks.push(chunk as Uint8Array);
+    size += (chunk as Uint8Array).byteLength;
+    if (size >= max) break;
+  }
+  return new Uint8Array(Buffer.concat(chunks).subarray(0, max));
 }
 
 /**
@@ -24,6 +52,7 @@ export async function fetchText(
   dispatcher: Dispatcher = publicAgent,
 ): Promise<string> {
   let response: Response;
+  let bytes: Uint8Array = new Uint8Array();
   try {
     response = await fetch(url, {
       headers: FETCH_HEADERS,
@@ -31,6 +60,9 @@ export async function fetchText(
       redirect: "follow",
       dispatcher,
     });
+    // Чтение тела под тем же try: обрыв и таймаут на нём тоже называют адрес.
+    if (response.ok) bytes = await readLimited(response, maxBytes);
+    else await response.body?.cancel();
   } catch (error) {
     const status = (error as { status?: number })?.status;
     // У fetch текст всегда «fetch failed», настоящая причина лежит в cause.
@@ -45,9 +77,11 @@ export async function fetchText(
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} ${url}`);
   }
-  const buf = new Uint8Array(await response.arrayBuffer());
-  const slice = buf.byteLength > maxBytes ? buf.slice(0, maxBytes) : buf;
-  return sanitizePgText(new TextDecoder("utf-8", { fatal: false }).decode(slice), maxBytes);
+  // stream: недочитанная на границе буква отбрасывается, а не превращается в «\uFFFD».
+  const text = decoderFor(response.headers.get("content-type"), bytes).decode(bytes, {
+    stream: true,
+  });
+  return sanitizePgText(text, maxBytes);
 }
 
 function pickMain(html: string): string {

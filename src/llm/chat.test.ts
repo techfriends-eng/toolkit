@@ -355,3 +355,33 @@ test("непустой ответ и отказ HTTP onEmpty не вызываю
   assert.equal(await chat.complete(req), null);
   assert.equal(calls, 0);
 });
+
+const bodies = (...steps: string[]) => {
+  let n = 0;
+  return {
+    calls: () => n,
+    impl: (async () => new Response(steps[n++])) as unknown as typeof fetch,
+  };
+};
+const good = JSON.stringify({ choices: [{ message: { content: "ok" } }] });
+
+test("обрыв на теле ответа и HTML вместо JSON: повтор, затем null, а не исключение", async () => {
+  const f = bodies("<html>502</html>", good);
+  const chat = createChat({ baseUrl: "https://x", apiKey: "k", fetch: f.impl, ...quiet });
+  assert.equal(await chat.complete(req), "ok");
+  const bad = bodies('{"cho', '{"cho', '{"cho');
+  const failing = createChat({ baseUrl: "https://x", apiKey: "k", fetch: bad.impl, ...quiet });
+  assert.equal(await failing.complete(req), null);
+  assert.equal(bad.calls(), 3);
+});
+
+test("ошибка внутри ответа 200: 502 повторяется, 402 из throwOn — исключение", async () => {
+  const err = (code: number) => JSON.stringify({ error: { code, message: "нет" } });
+  const f = bodies(err(502), good);
+  const opts = { baseUrl: "https://x", apiKey: "k", ...quiet };
+  assert.equal(await createChat({ ...opts, fetch: f.impl }).complete(req), "ok");
+  await assert.rejects(
+    createChat({ ...opts, fetch: bodies(err(402)).impl, throwOn: [402] }).complete(req),
+    (e: unknown) => e instanceof ChatHttpError && e.status === 402 && e.body === "нет",
+  );
+});

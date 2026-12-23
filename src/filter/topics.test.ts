@@ -41,3 +41,11 @@ test("порог тела настраивается", () => {
   const strict = createTopicMatcher({ kafka: [/kafka/i] }, { minBodyHits: 3 });
   assert.deepEqual(strict.profileHits({ title: "x", body: "kafka kafka" }), []);
 });
+
+test("шаблон с флагом g: одна и та же новость даёт один и тот же ответ", () => {
+  const g = createTopicMatcher({ kafka: [/kafka/gi] });
+  for (let i = 0; i < 3; i++) {
+    assert.deepEqual(g.match("Kafka"), ["kafka"], `вызов ${i + 1}`);
+    assert.deepEqual(g.profileHits({ title: "Kafka" }), ["kafka"], `вызов ${i + 1}`);
+  }
+});

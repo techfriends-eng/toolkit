@@ -57,3 +57,27 @@ test("multi-line post: title is the first non-empty line, body joins the rest", 
   assert.equal(item.title, "Заголовок находки");
   assert.equal(item.body, "Заголовок находки Первая строка тела. Вторая строка тела.");
 });
+
+const post = (inner: string) =>
+  `<div class="tgme_widget_message js-widget_message" data-post="ch/7">${inner}</div>`;
+
+test("&amp; в адресе внешней ссылки раскрыт", () => {
+  const [item] = parseTelegramChannel(
+    post(
+      `<div class="tgme_widget_message_text js-message_text" dir="auto">Новость <a href="https://x.example/p?a=1&amp;b=2">тут</a></div>`,
+    ),
+    "ch",
+  );
+  assert.equal(item.url, "https://x.example/p?a=1&b=2");
+});
+
+test("ответ на пост: берётся текст поста, а не цитаты", () => {
+  const [item] = parseTelegramChannel(
+    post(
+      `<a class="tgme_widget_message_reply"><div class="tgme_widget_message_text js-message_reply_text" dir="auto">цитата</div></a>` +
+        `<div class="tgme_widget_message_text js-message_text" dir="auto">сам пост</div>`,
+    ),
+    "ch",
+  );
+  assert.equal(item.title, "сам пост");
+});

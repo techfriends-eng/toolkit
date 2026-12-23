@@ -14,6 +14,10 @@ export function callbackData(prefix: string, action: string, id: string): string
   if (Buffer.byteLength(data, "utf8") > CALLBACK_LIMIT_BYTES) {
     throw new Error(`callback_data длиннее ${CALLBACK_LIMIT_BYTES} байт: ${data}`);
   }
+  // Кнопка с таким id отправится, но нажатие parseCallback отбросит молча.
+  if (!parseCallback(prefix, [action], data)) {
+    throw new Error(`callback_data не разберётся обратно (id — [\\w-], до 48 знаков): ${data}`);
+  }
   return data;
 }
 

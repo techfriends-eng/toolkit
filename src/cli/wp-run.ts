@@ -90,8 +90,14 @@ export async function runWpCli(io: WpCliIo): Promise<number> {
       throw new UsageError(`--${k}: не JSON`);
     }
   };
-  // bash `$(cat file)` срезал завершающие переводы строк — делаем так же.
-  const secret = async (k: string) => (await io.readFile(need(k))).replace(/\n+$/, "");
+  // bash `$(cat file)` срезал завершающие переводы строк — делаем так же, CRLF в том числе.
+  const secret = async (k: string) => (await io.readFile(need(k))).replace(/[\r\n]+$/, "");
+  // Пустой stdin упавшей команды слева от `|` стёр бы текст вышедшей статьи.
+  const content = async () => {
+    const html = await io.readFile(need("content-file"));
+    if (!html.trim()) throw new UsageError("--content-file: пустой текст записи");
+    return html;
+  };
   const creds = async (): Promise<WpCredentials> => ({
     username: await secret("user-file"),
     appPassword: await secret("pass-file"),
@@ -137,7 +143,7 @@ export async function runWpCli(io: WpCliIo): Promise<number> {
           {
             title: need("title"),
             slug: need("slug"),
-            contentHtml: await io.readFile(need("content-file")),
+            contentHtml: await content(),
             featuredMedia: featuredMedia(),
             categories: json<number[] | undefined>("categories-json", undefined),
             meta: await meta(),
@@ -155,7 +161,7 @@ export async function runWpCli(io: WpCliIo): Promise<number> {
           id,
           {
             title: typeof title === "string" && title ? title : undefined,
-            contentHtml: await io.readFile(need("content-file")),
+            contentHtml: await content(),
             featuredMedia: featuredMedia(),
             meta: await meta(),
           },

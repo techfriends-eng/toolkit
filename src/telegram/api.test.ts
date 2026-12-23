@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTelegram, TelegramError } from "./api.ts";
+import { splitTelegram, splitTelegramHtml } from "./text.ts";
 
 function fakeFetch(responses: unknown[] = []) {
   const calls: { url: string; body: Record<string, unknown> }[] = [];
@@ -60,4 +61,53 @@ test("parseMode null отключает разметку", async () => {
     parseMode: null,
   });
   assert.equal("parse_mode" in f.calls[0].body, false);
+});
+
+test("ответ не JSON — TelegramError с кодом HTTP", async () => {
+  const tg = createTelegram({
+    token: "T",
+    fetch: (async () => new Response("<html>", { status: 502 })) as unknown as typeof fetch,
+  });
+  await assert.rejects(
+    tg.call("getMe"),
+    (e: unknown) => e instanceof TelegramError && e.code === 502,
+  );
+});
+
+test("HTML длиннее одного сообщения: теги закрыты в каждом куске, сущности целы", () => {
+  const text = `<b>${"слово &amp; <i>дело</i> ".repeat(600)}</b><a href="https://x/?a=1&amp;b=2">конец</a>`;
+  const chunks = splitTelegramHtml(text);
+  assert.ok(chunks.length > 1);
+  for (const c of chunks) {
+    const stack: string[] = [];
+    for (const [, slash, name] of c.matchAll(/<(\/?)(\w+)[^>]*>/g)) {
+      if (slash) assert.equal(stack.pop(), name);
+      else stack.push(name);
+    }
+    assert.deepEqual(stack, []);
+    const bare = c.replace(/<\/?\w+(?: href="[^"]*")?>/g, "");
+    assert.ok(!/[<>]|&(?!amp;)/.test(bare), "оборван тег или сущность");
+    assert.ok(bare.length <= 4096);
+  }
+  const plain = (s: string) => s.replace(/<[^>]+>|\s+/g, "");
+  assert.equal(plain(chunks.join("")), plain(text));
+});
+
+test("sendMessage режет HTML по тегам", async () => {
+  const sent: string[] = [];
+  const tg = createTelegram({
+    token: "T",
+    fetch: (async (_u: string, init: RequestInit) => {
+      sent.push((JSON.parse(String(init.body)) as { text: string }).text);
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }));
+    }) as unknown as typeof fetch,
+  });
+  await tg.sendMessage({ chatId: 1, text: `<b>${"а".repeat(5000)}</b>` });
+  assert.equal(sent.length, 2);
+  for (const t of sent) assert.match(t, /^<b>а+<\/b>$/);
+});
+
+test("splitTelegram не режет эмодзи пополам", () => {
+  for (const c of splitTelegram("a" + "😀".repeat(3000)))
+    assert.equal(Buffer.from(c).toString(), c);
 });

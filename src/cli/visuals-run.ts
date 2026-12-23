@@ -61,6 +61,8 @@ export async function runVisualsCli(io: VisualsCliIo): Promise<number> {
     const out = resolve(need("out"));
     const background = need("background");
     if (!/^#[0-9a-f]{6}$/i.test(background)) throw new UsageError("--background: нужен #RRGGBB");
+    const size = typeof v.size === "string" && v.size ? v.size : undefined;
+    if (size && !/^\d+x\d+$/.test(size)) throw new UsageError("--size: нужно ШИРИНАxВЫСОТА");
     let config: Record<string, unknown>;
     try {
       config = JSON.parse(await io.readFile(need("config"))) as Record<string, unknown>;
@@ -76,7 +78,7 @@ export async function runVisualsCli(io: VisualsCliIo): Promise<number> {
       puppeteerConfig: resolve(need("puppeteer")),
       width: num("width"),
       scale: num("scale"),
-      size: typeof v.size === "string" && v.size ? v.size : undefined,
+      size,
       stripMeta: !v["no-strip"],
     });
     const wh = io.size?.(out);

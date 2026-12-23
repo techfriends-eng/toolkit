@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -14,10 +14,14 @@ export type Runner = (cmd: string) => { rc: number; out: string };
 /** Вызов docker CLI: аргументы → код и вывод. Подменяется в тестах. */
 export type Docker = (args: string[]) => { rc: number; out: string };
 
-export const dockerCli: Docker = (args) => {
-  const r = spawnSync("docker", args, { encoding: "utf8", timeout: 180_000 });
-  return { rc: r.status ?? 1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
-};
+/** Нет программы или вышло время: вывод пуст, причина только в `error`. */
+function spawned(r: SpawnSyncReturns<string>): { rc: number; out: string } {
+  const why = r.error ? `\n${r.error.message}` : "";
+  return { rc: r.status ?? 1, out: `${r.stdout ?? ""}${r.stderr ?? ""}${why}` };
+}
+
+export const dockerCli: Docker = (args) =>
+  spawned(spawnSync("docker", args, { encoding: "utf8", timeout: 180_000 }));
 
 /** Команда в контейнере `image` с uid хоста; каталог `dir` смонтирован в /data и он же рабочий. */
 export function dockerRunner(opts: {
@@ -44,15 +48,18 @@ export function dockerRunner(opts: {
 
 /** Команда здесь же, в каталоге `dir`. */
 export function localRunner(dir: string, timeoutMs = 180_000): Runner {
-  return (cmd) => {
-    const r = spawnSync("bash", ["-c", cmd], { cwd: dir, encoding: "utf8", timeout: timeoutMs });
-    return { rc: r.status ?? 1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
-  };
+  return (cmd) =>
+    spawned(spawnSync("bash", ["-c", cmd], { cwd: dir, encoding: "utf8", timeout: timeoutMs }));
 }
 
 function exec(run: Runner, cmd: string): void {
   const r = run(cmd);
   if (r.rc !== 0) throw new Error(r.out.trim().split("\n").slice(-5).join(" | "));
+}
+
+/** Имя файла в команде bash: пробел, скобки и `$` в кавычках, обычные имена как есть. */
+function sh(name: string): string {
+  return /^[\w./:-]+$/.test(name) ? name : `'${name.replaceAll("'", "'\\''")}'`;
 }
 
 export type FinishOptions = {
@@ -67,11 +74,13 @@ export type FinishOptions = {
  * PNG → итоговый файл на фоне, сжатие до размера без обрезки, PNG удаляется. JPEG — качество 95 (резкие
  * границы текста схем), формат — по расширению `out`. exiftool снимает метаданные, если не выключен.
  */
-function finish(png: string, out: string, o: FinishOptions): string {
+function finish(pngName: string, outName: string, o: FinishOptions): string {
+  const png = sh(pngName);
+  const out = sh(outName);
   const size = o.size ?? "1200x800";
-  const quality = /\.png$/i.test(out) ? "" : " -quality 95";
+  const quality = /\.png$/i.test(outName) ? "" : " -quality 95";
   const strip = o.stripMeta === false ? "" : ` && exiftool -q -overwrite_original -all= ${out}`;
-  return `convert ${png} -background '${o.background}' -flatten -resize '${size}>'${quality} ${out}${strip} && rm -f ${png}`;
+  return `convert ${png} -background '${o.background}' -flatten -resize '${size}>'${quality} ${out}${strip}${pngName === outName ? "" : ` && rm -f ${png}`}`;
 }
 
 /**
@@ -120,7 +129,7 @@ export function renderScheme(
   writeFileSync(join(dir, conf), JSON.stringify(o.config));
   const png = `${file}.png`;
   const mmdc = (input: string, output: string) =>
-    `mmdc -i ${input} -o ${output} -b '${o.background}' -p ${o.puppeteerConfig} -c ${conf} -s ${o.scale ?? 3}${o.width ? ` -w ${o.width}` : ""}`;
+    `mmdc -i ${sh(input)} -o ${sh(output)} -b '${o.background}' -p ${sh(o.puppeteerConfig)} -c ${sh(conf)} -s ${o.scale ?? 3}${o.width ? ` -w ${o.width}` : ""}`;
   const lr = forceLR(mermaid);
   let retry = "";
   if (lr !== mermaid) {
@@ -128,12 +137,12 @@ export function renderScheme(
     const lrPng = `${file}.lr.png`;
     writeFileSync(join(dir, lrMmd), `${decorate(lr)}\n`);
     const taller = (p: string) =>
-      `[ "$(identify -format '%h' ${p})" -gt "$(identify -format '%w' ${p})" ]`;
+      `[ "$(identify -format '%h' ${sh(p)})" -gt "$(identify -format '%w' ${sh(p)})" ]`;
     retry =
-      ` && if ${taller(png)}; then ${mmdc(lrMmd, lrPng)} && if ! ${taller(lrPng)}; then mv ${lrPng} ${png}; fi; fi` +
-      ` && rm -f ${lrMmd} ${lrPng}`;
+      ` && if ${taller(png)}; then ${mmdc(lrMmd, lrPng)} && if ! ${taller(lrPng)}; then mv ${sh(lrPng)} ${sh(png)}; fi; fi` +
+      ` && rm -f ${sh(lrMmd)} ${sh(lrPng)}`;
   }
-  exec(run, `${mmdc(mmd, png)}${retry} && rm -f ${mmd} ${conf} && ${finish(png, file, o)}`);
+  exec(run, `${mmdc(mmd, png)}${retry} && rm -f ${sh(mmd)} ${sh(conf)} && ${finish(png, file, o)}`);
 }
 
 /** Превью из готового PNG/JPEG модели: тот же размер, фон и чистка метаданных (C2PA модели). */

@@ -33,6 +33,10 @@ export function createTopicMatcher<T extends string>(
   opts: { minBodyHits?: number } = {},
 ) {
   const topics = Object.keys(patterns) as T[];
+  // С флагом g test() помнит позицию между вызовами: одна и та же новость то проходит, то нет.
+  const single = Object.fromEntries(
+    topics.map((t) => [t, patterns[t].map((p) => new RegExp(p.source, p.flags.replace("g", "")))]),
+  ) as Record<T, RegExp[]>;
   const minBodyHits = opts.minBodyHits ?? 2;
 
   /** Заголовок, анонс и URL — то, что статья заявляет о себе. */
@@ -45,7 +49,7 @@ export function createTopicMatcher<T extends string>(
 
     /** Все темы, найденные в тексте; ничего — `fallback`. */
     match(text: string, fallback: T[] = []): T[] {
-      const hits = topics.filter((topic) => patterns[topic].some((p) => p.test(text)));
+      const hits = topics.filter((topic) => single[topic].some((p) => p.test(text)));
       return hits.length > 0 ? hits : [...fallback];
     },
 
@@ -58,7 +62,7 @@ export function createTopicMatcher<T extends string>(
       const body = item.body ?? "";
       return topics.filter(
         (topic) =>
-          patterns[topic].some((p) => p.test(head)) ||
+          single[topic].some((p) => p.test(head)) ||
           countMatches(body, patterns[topic]) >= minBodyHits,
       );
     },
@@ -68,7 +72,7 @@ export function createTopicMatcher<T extends string>(
       const body = item.body ?? "";
       const out: TopicExplanation<T>[] = [];
       for (const topic of topics) {
-        const list = patterns[topic];
+        const list = single[topic];
         const inTitle = list.find((p) => p.test(item.title));
         const inSummary = list.find((p) => p.test(item.summary ?? ""));
         const bodyCount = countMatches(body, list);
