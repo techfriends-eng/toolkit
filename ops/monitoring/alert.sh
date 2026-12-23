@@ -60,7 +60,9 @@ send() {
   # Без временного файла (диск только для чтения, кончились inode) тревога всё равно уходит, теряется лишь текст ошибки.
   err=$(mktemp 2>/dev/null) || err=/dev/null
   # Адрес с токеном — через stdin (-K -), а не аргументом: список процессов виден всем пользователям хоста.
-  out=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "${TELEGRAM_BOT_TOKEN:-}" |
+  # Кавычка, обратная черта и перевод строки в значении начали бы чужую опцию curl; в токене их не бывает.
+  # shellcheck disable=SC1003
+  out=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$(tr -d '\r\n"\\' <<<"${TELEGRAM_BOT_TOKEN:-}")" |
     curl -sS -m 20 ${ALERT_PROXY:+--proxy "$ALERT_PROXY"} -w '\n%{http_code}' -X POST -K - \
     --data-urlencode "chat_id=${ALERT_CHAT_ID:-}" \
     ${THREAD:+--data-urlencode "message_thread_id=${THREAD}"} \

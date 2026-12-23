@@ -21,7 +21,7 @@ else
     { echo "pin_lag: теги $REPO недоступны" >&2; exit 2; }
 fi
 versions=$(printf '%s\n' "$tags" | tr ' ' '\n' | sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\)$/\1/p' | sort -uV)
-printf '%s\n' "$versions" | grep -qxF "$pin" || { echo "pin_lag: тега v$pin нет в $REPO" >&2; exit 2; }
+grep -qxF "$pin" <<<"$versions" || { echo "pin_lag: тега v$pin нет в $REPO" >&2; exit 2; }
 
 lag=$(printf '%s\n' "$versions" | sed -n "/^${pin//./\\.}\$/,\$p" | tail -n +2 | grep -c . || true)
 latest=$(printf '%s\n' "$versions" | tail -1)

@@ -100,7 +100,7 @@ run --apply >/dev/null
 ! grep -q vacuum "$calls" && ok "предел журнала 0 — не трогать" || bad "предел 0" "$(cat "$calls")"
 
 fresh
-printf '# настройки\nDISKCLEAN_JOURNAL_MB="0"\nDISKCLEAN_NPM_MB=999\n' >"$case_dir/env"
+printf '# настройки\nDISKCLEAN_JOURNAL_MB=50\nDISKCLEAN_JOURNAL_MB="0"\nDISKCLEAN_NPM_MB=999\n' >"$case_dir/env"
 EXTRA=("DISKCLEAN_ENV_FILE=$case_dir/env")
 run --apply >/dev/null
 ! grep -q vacuum "$calls" && ok "ручной запуск читает файл настроек" || bad "файл настроек" "$(cat "$calls")"

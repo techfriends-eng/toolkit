@@ -18,7 +18,7 @@ _tg_secret() { # _tg_secret NAME — значение NAME или содержи
   if [ -n "${!name:-}" ]; then
     printf '%s' "${!name}"
   elif [ -n "${!file_var:-}" ] && [ -r "${!file_var}" ]; then
-    tr -d '\n' <"${!file_var}"
+    tr -d '\r\n' <"${!file_var}"
   else
     echo "tg: не задан ${name} (или ${file_var})" >&2
     return 1
@@ -34,7 +34,8 @@ _tg_url() { # _tg_url METHOD
 _tg_curl() { # _tg_curl URL АРГУМЕНТЫ… — адрес с токеном через stdin: argv виден в ps всем пользователям хоста
   local url=$1
   shift
-  printf 'url = "%s"\n' "$url" | curl -sS -K - "$@"
+  url=${url//\\/\\\\}
+  printf 'url = "%s"\n' "${url//\"/\\\"}" | curl -sS -K - "$@"
 }
 
 _tg_result() { # _tg_result JQ_ARGS... — читает ответ из stdin; при ok:false — описание в stderr, код 1

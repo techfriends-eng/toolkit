@@ -26,12 +26,13 @@ esac
 ENV_FILE=${DISKCLEAN_ENV_FILE-/etc/disk-clean.env}
 if [ -n "$ENV_FILE" ] && [ -e "$ENV_FILE" ]; then
   [ -r "$ENV_FILE" ] || { echo "disk-clean: $ENV_FILE не читается" >&2; exit 2; }
+  preset=" ${!DISKCLEAN_*} " # заданное в окружении важнее файла; внутри файла, как у systemd, — последняя строка
   while IFS= read -r line || [ -n "$line" ]; do
     [[ $line =~ ^[[:space:]]*(DISKCLEAN_[A-Z_]+)=(.*)$ ]] || continue
     key=${BASH_REMATCH[1]} val=${BASH_REMATCH[2]}
     val=${val%"${val##*[![:space:]]}"}
     case "$val" in \"*\" | \'*\') val=${val:1:${#val}-2} ;; esac
-    [ -n "${!key+x}" ] || printf -v "$key" '%s' "$val"
+    [[ $preset == *" $key "* ]] || printf -v "$key" '%s' "$val"
   done <"$ENV_FILE"
 fi
 

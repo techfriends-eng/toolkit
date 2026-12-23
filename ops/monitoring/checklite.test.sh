@@ -153,6 +153,13 @@ if [ "$(id -u)" = 0 ] && command -v runuser >/dev/null; then
   touch "$tmp/repo/new" && chown -R nobody "$tmp/repo"
   out=$(dry MONITOR_REPOS="$tmp/repo")
   grep -q '^git_unpushed=warn|1 файлов вне коммита' <<<"$out" && ok "root видит правки в чужом дереве" || bad "чужое дерево" "$(grep '^git_' <<<"$out")"
+  # Команда из настроек чужого репо видит только своё: ни токенов, ни другого содержимого monitoring.env.
+  # shellcheck disable=SC2016
+  printf '#!/usr/bin/env bash\nenv >"%s"\n' "$tmp/leak/env" >"$tmp/fsm.sh" && chmod 755 "$tmp/fsm.sh"
+  mkdir -m 777 "$tmp/leak"
+  runuser -u nobody -- git -C "$tmp/repo" config core.fsmonitor "$tmp/fsm.sh"
+  dry MONITOR_REPOS="$tmp/repo" TELEGRAM_BOT_TOKEN=SECRETMARK >/dev/null
+  [ -s "$tmp/leak/env" ] && ! grep -q SECRETMARK "$tmp/leak/env" && ok "git чужого дерева не видит секретов" || bad "секреты в git" "$(cat "$tmp/leak/env" 2>&1)"
 fi
 
 fresh
@@ -215,6 +222,13 @@ exec 8>"$tmp/state/.lock" && flock 8
 run MONITORING_LOCK_WAIT=2 >/dev/null
 [ "$SECONDS" -ge 2 ] && [ -s "$tmp/sent" ] && ok "второй запуск ждёт замок, но тревогу не теряет" || bad "замок" "$SECONDS с"
 exec 8>&-
+
+# Мастер ssh, оставленный приёмником, не держит замок следующего такта.
+fresh
+run MONITORING_STATE_SINK="cat >/dev/null; setsid sleep 30 &" >/dev/null
+SECONDS=0
+run MONITORING_LOCK_WAIT=10 >/dev/null
+[ "$SECONDS" -lt 8 ] && ok "потомок приёмника не держит замок" || bad "замок у потомка" "$SECONDS с"
 
 printf '#!/usr/bin/env bash\necho 1000\n' >"$tmp/stub/id" && chmod +x "$tmp/stub/id"
 PATH="$tmp/stub:$PATH" bash "$HERE/install.sh" --light >/dev/null 2>&1

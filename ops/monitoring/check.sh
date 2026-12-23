@@ -235,7 +235,8 @@ repo_git() { # репо аргументы git…
       '' | root | UNKNOWN) ;;
       *)
         home=$(getent passwd "$owner" | cut -d: -f6)
-        as=(runuser -u "$owner" -- env HOME="${home:-/}")
+        # env -i: иначе токены из /etc/monitoring.env достались бы владельцу дерева через настройки его git.
+        as=(runuser -u "$owner" -- env -i HOME="${home:-/}" PATH="$PATH")
         ;;
     esac
   fi
