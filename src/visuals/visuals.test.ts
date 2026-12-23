@@ -354,19 +354,23 @@ test("dockerCli: по пределу снимается контейнер эт�
   // Клиент, который не слушает SIGTERM, как `docker run`, когда команда внутри контейнера его не слушает.
   writeFileSync(
     fake,
-    `#!/usr/bin/env bash\necho "$*" >>"${log}"\n[ "$1" = run ] || exit 0\ncase "$*" in *быстро*) echo готово; exit 124 ;; esac\ntrap '' TERM\nsleep 5 & wait; wait\n`,
+    `#!/usr/bin/env bash\necho "$*" >>"${log}"\n[ "$1" = run ] || exit 0\ncase "$*" in *быстро*) echo готово; exit 124 ;; *образ*) ;; *) echo c0ffee >"$3" ;; esac\ntrap '' TERM\nsleep 9 & wait; wait\n`,
   );
   chmodSync(fake, 0o755);
-  const docker = dockerWithLimit(300, fake);
+  const docker = dockerWithLimit(1500, fake);
   const started = Date.now();
-  const slow = docker(["run", "--rm", "img", "bash", "-c", "долго"]);
-  assert.ok(Date.now() - started < 3000);
+  // Своё имя вызывающего и `--name` в самой команде снятию не мешают.
+  const slow = docker(["run", "--rm", "--name=своё", "img", "bash", "-c", "долго", "--name"]);
+  assert.ok(Date.now() - started < 6000);
   assert.notEqual(slow.rc, 0);
-  assert.match(slow.out, /не уложилась в 0\.3 с, контейнер снят/);
+  assert.match(slow.out, /не уложилась в 1\.5 с, контейнер снят/);
   const [run, rm] = readFileSync(log, "utf8").trim().split("\n");
-  const name = /^run --name (toolkit-\S+) --rm img bash -c долго$/.exec(run)?.[1];
-  assert.ok(name, run);
-  assert.equal(rm, `rm -f ${name}`);
+  assert.match(run, /^run --cidfile \S+ --rm --name=своё img bash -c долго --name$/);
+  assert.equal(rm, "rm -f c0ffee");
+
+  writeFileSync(log, "");
+  assert.match(docker(["run", "образ"]).out, /контейнер не создан$/);
+  assert.doesNotMatch(readFileSync(log, "utf8"), /^rm /m);
 
   // Код 124 самой команды таймаутом не считается; остальные команды docker идут как есть.
   writeFileSync(log, "");
