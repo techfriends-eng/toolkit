@@ -25,7 +25,7 @@ export function stripHtml(html: string): string {
 type Element = { text: string; type: string; cdata: boolean };
 
 function elements(block: string, tag: string): Element[] {
-  const re = new RegExp(`<${tag}(\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, "gi");
+  const re = new RegExp(`<${tag}(\\s[^>]*|)>([\\s\\S]*?)</${tag}>`, "gi");
   const out: Element[] = [];
   let match: RegExpExecArray | null;
   while ((match = re.exec(block))) {
