@@ -451,7 +451,6 @@ elif [ -n "$changed$unsent" ]; then
     printf '\n[%s]%s' "$(date '+%d.%m %H:%M')" "$state_line" >>"$UNSENT" || state_alert=""
   fi
   [ -z "$state_alert" ] || touch "$STATE_FAILED" 2>/dev/null
-  fi
 fi
 
 # --- внешний свидетель -------------------------------------------------------
