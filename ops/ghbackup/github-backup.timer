@@ -1,0 +1,11 @@
+[Unit]
+Description=Копия репозиториев GitHub каждую ночь
+
+[Timer]
+# 01:30 по Мадриду зимой, 03:30 МСК.
+OnCalendar=*-*-* 00:30:00 UTC
+# Хост ночью был выключен — копия снимается сразу после старта.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
