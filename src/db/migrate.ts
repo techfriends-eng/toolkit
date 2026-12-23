@@ -53,12 +53,17 @@ export async function applyMigrations(
 ): Promise<string[]> {
   const applied: string[] = [];
   // И создание таблицы под замком: два CREATE TABLE IF NOT EXISTS сразу роняют один из запусков.
-  await client.query("BEGIN");
-  await client.query(LOCK_SQL);
-  await client.query(
-    "CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-  );
-  await client.query("COMMIT");
+  try {
+    await client.query("BEGIN");
+    await client.query(LOCK_SQL);
+    await client.query(
+      "CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+    );
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  }
   const done = (await client.query<{ name: string }>("SELECT name FROM _migrations")).rows.map(
     (r) => r.name,
   );

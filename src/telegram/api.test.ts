@@ -156,6 +156,24 @@ test("429: просит дольше предела или не говорит �
   }
 });
 
+test("429: предел общий у всех кусков сообщения", async () => {
+  const f = fakeFetch([
+    flood(25),
+    { ok: true, result: { message_id: 1 } },
+    flood(25),
+    { ok: true, result: { message_id: 2 } },
+    flood(25),
+  ]);
+  const waits: number[] = [];
+  const sleep = async (ms: number) => void waits.push(ms);
+  const tg = createTelegram({ token: "T", fetch: f.impl, sleep });
+  await assert.rejects(
+    tg.sendMessage({ chatId: -1, text: "строка\n".repeat(1500) }),
+    (e: TelegramError) => e.retryAfter === 25,
+  );
+  assert.deepEqual(waits, [25_000, 25_000]);
+});
+
 test("429: предел ожидания — на вызов в сумме, а не на каждый ответ", async () => {
   const f = fakeFetch([flood(40), flood(40)]);
   const waits: number[] = [];

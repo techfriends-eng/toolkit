@@ -1,4 +1,5 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join, normalize } from "node:path";
 
@@ -20,14 +21,26 @@ function spawned(r: SpawnSyncReturns<string>): { rc: number; out: string } {
   return { rc: r.status ?? 1, out: `${r.stdout ?? ""}${r.stderr ?? ""}${why}` };
 }
 
-export const dockerCli: Docker = (args) =>
-  spawned(spawnSync("docker", args, { encoding: "utf8", timeout: 180_000 }));
-
 /**
- * Предел команды внутри контейнера, с — меньше предела `dockerCli`. Вышедший предел docker CLI убивает только сам CLI:
- * bash в роли PID 1 его сигнал не слушает, и контейнер работал бы дальше. `timeout` в роли PID 1 завершает контейнер.
+ * docker CLI с пределом времени. Предел убивает только сам CLI, контейнер работал бы дальше, поэтому `docker run` получает
+ * имя, и по пределу контейнер с этим именем снимается. SIGKILL: SIGTERM клиент переслал бы в контейнер, где bash в роли
+ * PID 1 его не слушает, и вызов ждал бы конца команды. `command` подменяется в тестах.
  */
-const CONTAINER_LIMIT_S = 170;
+export function dockerWithLimit(timeoutMs: number, command = "docker"): Docker {
+  return (args) => {
+    const name = args[0] === "run" && !args.includes("--name") ? `toolkit-${randomUUID()}` : "";
+    const argv = name ? ["run", "--name", name, ...args.slice(1)] : args;
+    const limit = { encoding: "utf8", killSignal: "SIGKILL" } as const;
+    const r = spawnSync(command, argv, { ...limit, timeout: timeoutMs });
+    const res = spawned(r);
+    if (!name || (r.error as NodeJS.ErrnoException | undefined)?.code !== "ETIMEDOUT") return res;
+    const rm = spawnSync(command, ["rm", "-f", name], { ...limit, timeout: 60_000 });
+    const left = rm.status === 0 ? "контейнер снят" : `контейнер ${name} не снят`;
+    return { rc: res.rc, out: `${res.out}\nкоманда не уложилась в ${timeoutMs / 1000} с, ${left}` };
+  };
+}
+
+export const dockerCli: Docker = dockerWithLimit(180_000);
 
 /** Команда в контейнере `image` с uid хоста; каталог `dir` смонтирован в /data и он же рабочий. */
 export function dockerRunner(opts: {
@@ -37,8 +50,8 @@ export function dockerRunner(opts: {
   docker?: Docker;
 }): Runner {
   const docker = opts.docker ?? dockerCli;
-  return (cmd) => {
-    const r = docker([
+  return (cmd) =>
+    docker([
       "run",
       "--rm",
       "--user",
@@ -46,20 +59,10 @@ export function dockerRunner(opts: {
       "-v",
       `${opts.dir}:/data`,
       opts.image,
-      "timeout",
-      "-k",
-      "5",
-      String(CONTAINER_LIMIT_S),
       "bash",
       "-c",
       cmd,
     ]);
-    if (r.rc !== 124) return r;
-    return {
-      rc: r.rc,
-      out: `${r.out}\nконтейнер остановлен: команда не уложилась в ${CONTAINER_LIMIT_S} с`,
-    };
-  };
 }
 
 /** Команда здесь же, в каталоге `dir`. */

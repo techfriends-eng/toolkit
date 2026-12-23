@@ -279,7 +279,7 @@ export function createWp(opts: {
     /**
      * Рубрики по тексту (заголовок, ключевые слова): корневая `rootId` всегда первой, за ней до `max`
      * рубрик, чья ссылка подходит под `linkPattern`, а название встречается в тексте отдельным
-     * словом (без учёта регистра и знаков). Публичный запрос, постранично; при ошибке сети — только корневая.
+     * словом (без учёта регистра и знаков). Публичный запрос, постранично; любая страница не прочитана — только корневая.
      */
     async matchCategories(
       text: string,
@@ -290,12 +290,15 @@ export function createWp(opts: {
       const link = new RegExp(opts.linkPattern.source, opts.linkPattern.flags.replace(/[gy]/g, ""));
       const rows: { id: number; name: string; link?: string }[] = [];
       try {
-        for (let page = 1; ; page++) {
+        // Предел страниц: сервер или кэш, который не смотрит на page, отдавал бы полную страницу вечно.
+        for (let page = 1; page <= 50; page++) {
           const q = `categories?per_page=100&page=${page}&orderby=id&_fields=id,name,link`;
           const res = await wpFetch(q, null);
           const parsed = JSON.parse(res.text) as unknown;
           // Рубрик ровно 100, 200…: за последней страницей WordPress отвечает 400.
-          if (res.status !== 200 || !Array.isArray(parsed)) break;
+          const code = (parsed as { code?: string } | null)?.code;
+          if (page > 1 && code === "rest_post_invalid_page_number") break;
+          if (res.status !== 200 || !Array.isArray(parsed)) return [opts.rootId];
           rows.push(...(parsed as typeof rows));
           if (parsed.length < 100) break;
         }
@@ -310,9 +313,8 @@ export function createWp(opts: {
           const n = norm(decodeEntities(String(c.name))).trim();
           return n !== "" && t.includes(` ${n} `);
         })
-        .map((c) => Number(c.id))
-        .slice(0, opts.max ?? 4);
-      return [opts.rootId, ...hits];
+        .map((c) => Number(c.id));
+      return [opts.rootId, ...[...new Set(hits)].slice(0, opts.max ?? 4)];
     },
 
     /**

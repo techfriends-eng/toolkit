@@ -61,10 +61,13 @@ function clip(text: string, max: number): string {
   return `${text.slice(0, cut)}…`;
 }
 
-/** Разметка в пределах первых `end` знаков: выходящую за них Telegram отвергает вместе с сообщением. */
+/**
+ * Разметка в пределах первых `end` знаков: выходящую за них Telegram отвергает вместе с сообщением. Часть
+ * custom_emoji (❤️ — два знака) он тоже не примет, поэтому на границе она отбрасывается целиком.
+ */
 function clipEntities(entities: unknown[], end: number): unknown[] {
-  return (entities as { offset: number; length: number }[])
-    .filter((e) => e.offset < end)
+  return (entities as { type?: string; offset: number; length: number }[])
+    .filter((e) => e.offset < end && (e.type !== "custom_emoji" || e.offset + e.length <= end))
     .map((e) => (e.offset + e.length > end ? { ...e, length: end - e.offset } : e));
 }
 

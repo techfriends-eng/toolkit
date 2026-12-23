@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,6 +7,7 @@ import { parseVisuals } from "./meta.ts";
 import { generatePreview, PreviewFailed } from "./preview.ts";
 import {
   dockerRunner,
+  dockerWithLimit,
   finalizePreview,
   forceLR,
   localRunner,
@@ -346,22 +347,31 @@ test("localRunner: вышло время — в выводе причина, а 
   assert.match(r.out, /ETIMEDOUT/);
 });
 
-test("контейнер сам завершается раньше предела docker CLI и говорит о нём", () => {
-  const calls: string[][] = [];
-  const docker: Docker = (args) => {
-    calls.push(args);
-    return { rc: 124, out: "" };
-  };
-  const run = dockerRunner({ image: "img", dir: "/d", uid: "1:1", docker });
-  assert.match(run("sleep 999").out, /не уложилась в 170 с/);
-  assert.deepEqual(calls[0].slice(6), [
-    "img",
-    "timeout",
-    "-k",
-    "5",
-    "170",
-    "bash",
-    "-c",
-    "sleep 999",
-  ]);
+test("dockerCli: по пределу снимается контейнер этого вызова, SIGTERM клиента не ждут", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vis-docker-"));
+  const log = join(dir, "log");
+  const fake = join(dir, "docker");
+  // Клиент, который не слушает SIGTERM, как `docker run`, когда команда внутри контейнера его не слушает.
+  writeFileSync(
+    fake,
+    `#!/usr/bin/env bash\necho "$*" >>"${log}"\n[ "$1" = run ] || exit 0\ncase "$*" in *быстро*) echo готово; exit 124 ;; esac\ntrap '' TERM\nsleep 5 & wait; wait\n`,
+  );
+  chmodSync(fake, 0o755);
+  const docker = dockerWithLimit(300, fake);
+  const started = Date.now();
+  const slow = docker(["run", "--rm", "img", "bash", "-c", "долго"]);
+  assert.ok(Date.now() - started < 3000);
+  assert.notEqual(slow.rc, 0);
+  assert.match(slow.out, /не уложилась в 0\.3 с, контейнер снят/);
+  const [run, rm] = readFileSync(log, "utf8").trim().split("\n");
+  const name = /^run --name (toolkit-\S+) --rm img bash -c долго$/.exec(run)?.[1];
+  assert.ok(name, run);
+  assert.equal(rm, `rm -f ${name}`);
+
+  // Код 124 самой команды таймаутом не считается; остальные команды docker идут как есть.
+  writeFileSync(log, "");
+  const quick = dockerWithLimit(5000, fake);
+  assert.deepEqual(quick(["run", "img", "быстро"]), { rc: 124, out: "готово\n" });
+  quick(["image", "inspect", "img"]);
+  assert.equal(readFileSync(log, "utf8").trim().split("\n")[1], "image inspect img");
 });

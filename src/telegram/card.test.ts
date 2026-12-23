@@ -91,8 +91,14 @@ test("closeCard: длинный текст режется под 4096, поме�
     { type: "text_link", offset: 4000, length: kept - 4000, url: "https://x" },
   ]);
 
+  // custom_emoji на границе уходит целиком: половину Telegram отверг бы вместе с правкой.
+  const emoji = { type: "custom_emoji", offset: kept - 1, length: 2, custom_emoji_id: "1" };
+  const whole = { ...emoji, offset: kept - 2 };
+  await closeCard(tg, card(long, [whole, emoji]), mark);
+  assert.deepEqual(calls[2].entities, [whole]);
+
   // Пара эмодзи на границе не рвётся.
   await closeCard(tg, card("😀".repeat(2045)), mark);
-  assert.ok(String(calls[2].text).length <= 4096);
-  assert.doesNotMatch(String(calls[2].text), /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  assert.ok(String(calls[3].text).length <= 4096);
+  assert.doesNotMatch(String(calls[3].text), /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
 });
