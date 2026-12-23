@@ -20,7 +20,7 @@ stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" >"$tmp/bin/$1"; chmod +x "$tmp/
 {
   stub journalctl 'echo "journalctl $*" >>"$CALLS"; [ "$1" != --disk-usage ] || echo "Archived and active journals take up 340M."'
   stub apt-get 'echo "apt-get $*" >>"$CALLS"; exit "${APT_RC:-0}"'
-  stub snap 'if [ "$1" = list ]; then printf "%s\n" "Name Version Rev Tracking Publisher Notes" "core22 1 3129 latest canonical base,disabled" "core22 2 3200 latest canonical base" "snapd 1 28254 latest canonical snapd,disabled"; else echo "snap $*" >>"$CALLS"; fi'
+  stub snap 'if [ "$1" = list ]; then printf "%s\n" "Name Version Rev Tracking Publisher Notes" "core22 1 3129 latest canonical base,disabled" "core22 2 3200 latest canonical base" "snapd 1 28254 latest canonical snapd,disabled" "snapd 2 28300 latest canonical snapd" "lxd 5 30131 latest canonical disabled"; else echo "snap $*" >>"$CALLS"; fi'
   stub ps 'echo "${PS_OUT:-  5 bash}"; exit "${PS_RC:-0}"'
   stub getent '[ "$2" = nobody-x ] || echo "$2:x:1:1::$FAKE_HOME/$2:/bin/sh"'
   stub runuser 'echo "runuser $2" >>"$CALLS"; shift 3; exec "$@"'
@@ -38,7 +38,7 @@ fresh() {
   ln -s "$case_dir/victim" "$homes/link/.npm/_cacache"
 }
 run() {
-  env PATH="$tmp/bin:$PATH" CALLS="$calls" FAKE_HOME="$homes" DISKCLEAN_UID=0 DISKCLEAN_RETRY_SLEEP=0 DISKCLEAN_NPM_MB=1 \
+  env PATH="$tmp/bin:$PATH" CALLS="$calls" FAKE_HOME="$homes" DISKCLEAN_ENV_FILE="" DISKCLEAN_UID=0 DISKCLEAN_RETRY_SLEEP=0 DISKCLEAN_NPM_MB=1 \
     DISKCLEAN_NPM_USERS="big small link nobody-x" DISKCLEAN_APT_DIR="$tmp/apt" DISKCLEAN_MOUNT="$tmp" "${EXTRA[@]}" \
     bash "$HERE/disk-clean.sh" "$@" 2>&1
 }
@@ -55,7 +55,7 @@ out=$(run --apply); rc=$?
 [ "$rc" = 0 ] && ok "очистка: код 0" || bad "очистка: код 0" "$rc $out"
 grep -qx 'journalctl --quiet --rotate --vacuum-size=100M' "$calls" && ok "журнал до 100 МБ" || bad "журнал" "$(cat "$calls")"
 grep -qx 'snap remove core22 --revision=3129' "$calls" && grep -qx 'snap remove snapd --revision=28254' "$calls" &&
-  [ "$(grep -c '^snap ' "$calls")" = 2 ] && ok "snap: удалены две отключённые версии" || bad "snap" "$(cat "$calls")"
+  [ "$(grep -c '^snap ' "$calls")" = 2 ] && ok "snap: удалены две прежние версии, отключённый целиком lxd цел" || bad "snap" "$(cat "$calls")"
 [ "$(grep '^runuser' "$calls")" = "runuser big" ] &&
   [ "$(grep '^npm' "$calls")" = "npm cache clean --force --cache $homes/big/.npm" ] &&
   ok "npm: только кэш сверх предела, от владельца, ссылка пропущена" || bad "npm" "$(cat "$calls")"
@@ -98,6 +98,13 @@ fresh
 EXTRA=(DISKCLEAN_JOURNAL_MB=0)
 run --apply >/dev/null
 ! grep -q vacuum "$calls" && ok "предел журнала 0 — не трогать" || bad "предел 0" "$(cat "$calls")"
+
+fresh
+printf '# настройки\nDISKCLEAN_JOURNAL_MB="0"\nDISKCLEAN_NPM_MB=999\n' >"$case_dir/env"
+EXTRA=("DISKCLEAN_ENV_FILE=$case_dir/env")
+run --apply >/dev/null
+! grep -q vacuum "$calls" && ok "ручной запуск читает файл настроек" || bad "файл настроек" "$(cat "$calls")"
+grep -q '^npm cache clean' "$calls" && ok "переменная запуска сильнее файла" || bad "сила переменной" "$(cat "$calls")"
 
 for a in DISKCLEAN_JOURNAL_MB=1G DISKCLEAN_NPM_MB=-5 DISKCLEAN_UID=1000; do
   fresh
