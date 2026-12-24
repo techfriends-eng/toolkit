@@ -342,8 +342,9 @@ SHADOWED="$STATE_DIR/shadowed"
 # смену. В /run, а не рядом со state: диск состояния в этот момент не пишется.
 STATE_TOLD="${MONITORING_RUN_DIR:-/run}/monitoring-state-told"
 prev_state=$STATE prev_shadowed=$SHADOWED
-# Старше state — остаток прежней версии после отката: такт с тех пор state записал, и верен он.
-[ ! -r "$STATE_TOLD" ] || [ ! "$STATE_TOLD" -nt "$STATE" ] || prev_state=$STATE_TOLD prev_shadowed=$STATE_TOLD.shadowed
+# Старше state — остаток прежней версии после отката: такт с тех пор state записал, и верен он. Одно время (грубые часы
+# файловой системы) — пара записана тем же тактом сразу после state, верна она.
+[ ! -r "$STATE_TOLD" ] || [ "$STATE" -nt "$STATE_TOLD" ] || prev_state=$STATE_TOLD prev_shadowed=$STATE_TOLD.shadowed
 while IFS= read -r k; do
   [ -n "$k" ] || continue
   prev=$(grep -m1 "^$k=" "$prev_state" 2>/dev/null | cut -d= -f2)

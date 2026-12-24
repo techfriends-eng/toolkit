@@ -192,6 +192,8 @@ printf '#!/usr/bin/env bash\n[[ "${!#}" == */shadowed ]] && exit 1\nexec "%s" "$
 chmod +x "$tmp/stub/mv"
 run PATH="$tmp/stub:$PATH" MONITOR_SHADOW="new:*" >/dev/null
 [ ! -e "$tmp/state/shadowed" ] || bad "подготовка: список тени" "записан"
+# Часы файловой системы грубые: пара и state с одним временем, верна пара.
+touch -r "$tmp/state/state" "$tmp/run/monitoring-state-told"
 rm -f "$tmp/sent"
 for _ in 1 2; do run PATH="$tmp/stub:$PATH" >/dev/null; done
 [ "$(grep -c '🟡 new:a: беда' "$tmp/sent" 2>/dev/null)" = 1 ] && ok "список тени не пишется: снятый с тени ключ сообщает о себе один раз" || bad "пара уровней и тени" "$(cat "$tmp/sent" 2>/dev/null)"
