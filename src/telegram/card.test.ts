@@ -97,8 +97,36 @@ test("closeCard: длинный текст режется под 4096, поме�
   await closeCard(tg, card(long, [whole, emoji]), mark);
   assert.deepEqual(calls[2].entities, [whole]);
 
-  // Пара эмодзи на границе не рвётся.
-  await closeCard(tg, card("😀".repeat(2045)), mark);
-  assert.ok(String(calls[3].text).length <= 4096);
+  // Пара эмодзи на границе не рвётся, предел в символах Unicode.
+  await closeCard(tg, card("😀".repeat(5000)), mark);
+  assert.equal([...String(calls[3].text)].length, 4096);
   assert.doesNotMatch(String(calls[3].text), /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+});
+
+test("closeCard: 3000 эмодзи помещаются, текст и разметка целы", async () => {
+  const calls: Record<string, unknown>[] = [];
+  const tg = {
+    call: async (_: string, params: Record<string, unknown> = {}) => void calls.push(params),
+  } as unknown as TelegramClient;
+  const text = "😀".repeat(3000);
+  const entities = [{ type: "bold", offset: 5000, length: 1000 }];
+  await closeCard(tg, { chatId: 1, messageId: 2, text, entities }, "✅");
+  assert.equal(calls[0].text, markedText(text, "✅"));
+  assert.deepEqual(calls[0].entities, entities);
+});
+
+test("closeCard: длинная пометка цела, пока хватает места за счёт текста", async () => {
+  const calls: Record<string, unknown>[] = [];
+  const tg = {
+    call: async (_: string, params: Record<string, unknown> = {}) => void calls.push(params),
+  } as unknown as TelegramClient;
+  const card = (text: string) => ({ chatId: 1, messageId: 2, text });
+  const mark = "м".repeat(2500);
+  await closeCard(tg, card("OK"), mark);
+  assert.equal(calls[0].text, markedText("OK", mark));
+  await closeCard(tg, card("x".repeat(4000)), mark);
+  assert.equal(calls[1].text, markedText(`${"x".repeat(4096 - 2 - 2500 - 1)}…`, mark));
+  // Пометка длиннее самого сообщения: режется и она.
+  await closeCard(tg, card("OK"), "м".repeat(5000));
+  assert.equal(calls[2].text, markedText("…", `${"м".repeat(4092)}…`));
 });

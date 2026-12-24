@@ -286,7 +286,11 @@ export function createWp(opts: {
       text: string,
       opts: { rootId: number; linkPattern: RegExp; max?: number },
     ): Promise<number[]> {
-      const norm = (t: string) => ` ${t.toLowerCase().replace(/[^a-z0-9а-яё]+/g, " ")} `;
+      // WordPress отдаёт имя экранированным: «R&amp;D» дало бы слово amp. Текст раскрывается так же: он бывает и HTML.
+      const norm = (t: string) =>
+        ` ${decodeEntities(t)
+          .toLowerCase()
+          .replace(/[^a-z0-9а-яё]+/g, " ")} `;
       // С флагом g test() помнит позицию и пропускает рубрики.
       const link = new RegExp(opts.linkPattern.source, opts.linkPattern.flags.replace(/[gy]/g, ""));
       const rows: { id: number; name: string; link?: string }[] = [];
@@ -310,8 +314,7 @@ export function createWp(opts: {
       const hits = rows
         .filter((c) => c.id !== opts.rootId && link.test(c.link ?? ""))
         .filter((c) => {
-          // WordPress отдаёт имя экранированным: «R&amp;D» дало бы слово amp.
-          const n = norm(decodeEntities(String(c.name))).trim();
+          const n = norm(String(c.name)).trim();
           return n !== "" && t.includes(` ${n} `);
         })
         .map((c) => Number(c.id));

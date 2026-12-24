@@ -233,6 +233,16 @@ test("matchCategories: рубрики дальше первой сотни и и
   );
 });
 
+test("matchCategories: сущность в тексте и в имени рубрики совпадает с обычным написанием", async () => {
+  for (const text of ["Отдел R&D", "Отдел R&amp;D", "Отдел R&#38;D"])
+    for (const name of ["R&D", "R&amp;D"]) {
+      const f = fakeFetch([{ status: 200, body: [{ id: 7, name, link: "L" }] }]);
+      const wp = createWp({ baseUrl: "https://x", fetch: f.impl });
+      const ids = await wp.matchCategories(text, { rootId: 1, linkPattern: /L/ });
+      assert.deepEqual(ids, [1, 7], `${text} / ${name}`);
+    }
+});
+
 test("matchCategories: сбой на второй странице — только корневая, в каком бы виде он ни пришёл", async () => {
   const full = Array.from({ length: 100 }, (_, i) => ({ id: i + 2, name: "Kafka", link: "L" }));
   for (const second of [

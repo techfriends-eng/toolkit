@@ -90,7 +90,7 @@ export function createTelegram(opts: {
       result?: T;
       error_code?: number;
       description?: string;
-      parameters?: { retry_after?: number };
+      parameters?: { retry_after?: unknown };
     } | null;
     try {
       json = JSON.parse(body);
@@ -99,12 +99,13 @@ export function createTelegram(opts: {
       throw new TelegramError(method, res.status, `HTTP ${res.status}, ответ не JSON`);
     }
     if (!json?.ok) {
-      const after = json?.error_code === 429 ? Number(json.parameters?.retry_after) : NaN;
+      const after = json?.error_code === 429 ? json.parameters?.retry_after : undefined;
       throw new TelegramError(
         method,
         json?.error_code,
         json?.description ?? `HTTP ${res.status}`,
-        after > 0 ? after : undefined,
+        // Дробное или не число — ответ испорчен: доли секунды почти не тратят запас ожидания, и повторы шли бы без конца.
+        typeof after === "number" && Number.isInteger(after) && after > 0 ? after : undefined,
       );
     }
     return json.result as T;
