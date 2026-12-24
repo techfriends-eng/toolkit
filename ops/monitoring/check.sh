@@ -80,6 +80,9 @@ grade_low() { # значение порог_warn порог_crit -> ok|warn|crit
   else echo ok; fi
 }
 
+# Файлов журнала нет — journalctl выходит с 0 и пустым stdout, и это выглядело бы как «0 ошибок».
+journal_present() { [[ $(journalctl -n 0 2>&1 >/dev/null) != *'No journal files were found'* ]]; }
+
 # С пределом: зависший Postgres или чужая блокировка не должны остановить такт раньше тревоги. Не ответил на
 # select 1 — остальные запросы такта не ждут каждый свой предел, а сразу отказывают.
 PG_DOWN=""
@@ -298,7 +301,7 @@ done
 # -o json: одна запись — одна строка. В обычном выводе запись с переводами строк считалась несколько раз, а пустой
 # журнал («-- No entries --») — за одну ошибку.
 # Код — самого journalctl: нечитаемый журнал тоже пуст, а grep без находок выходит с 1.
-if errs=$(
+if journal_present && errs=$(
   journalctl -p err --since '-1 hour' --no-pager -o json 2>/dev/null |
     grep -vcE 'sshd|networkctl|kex_exchange_identification'
   exit "${PIPESTATUS[0]}"
@@ -383,15 +386,29 @@ done
 
 # Недоставленное ждёт в файле, а не в state: откат уровня в state надзор принял бы за новую смену.
 UNSENT="$STATE_DIR/unsent"
+# Доставлено, но файл не удалился (диск только на чтение): сумма и длина доставленного начала. Дописанное позже уйдёт.
+UNSENT_TOLD="${MONITORING_RUN_DIR:-/run}/monitoring-unsent-told"
+unsent_rest() {
+  local sum size
+  if read -r sum size 2>/dev/null <"$UNSENT_TOLD" && [ "$(head -c "$size" "$UNSENT" | cksum)" = "$sum $size" ]; then
+    tail -c "+$((size + 1))" "$UNSENT"
+  else
+    cat "$UNSENT"
+  fi 2>/dev/null
+}
+unsent_done() { # после доставки
+  if rm -f "$UNSENT" 2>/dev/null; then rm -f "$UNSENT_TOLD"; else cksum <"$UNSENT" >"$UNSENT_TOLD"; fi 2>/dev/null
+  return 0
+}
 # Последние строки, до 20 и до 1800 байт: сообщение Telegram ограничено, а пропуск должен быть виден.
-unsent=$(awk -v state="$STATE" 'NF { l[++n] = $0 }
+unsent=$(unsent_rest | awk -v state="$STATE" 'NF { l[++n] = $0 }
   END {
     # Новейшая строка входит всегда; половину буквы на срезе уберёт alert.sh.
     if (length(l[n]) > 1200) l[n] = substr(l[n], 1, 1200) "… (обрезано)"
     for (i = n; i > 0 && n - i < 20 && (size += length(l[i]) + 1) <= 1800; i--) out = "\n" l[i] out
     if (i > 0) out = "\n(ещё строк: " i ", текущие уровни — " state ")" out
     printf "%s", out
-  }' "$UNSENT" 2>/dev/null)
+  }')
 # Раньше state: такт, прерванный между записью уровня и отправкой, иначе потерял бы тревогу. Снимается после доставки.
 told=1 # новые уровни сообщены или ждут в unsent
 [ -z "$changed" ] || printf '\n[%s]%s' "$(date '+%d.%m %H:%M')" "$changed" >>"$UNSENT" || told=0
@@ -405,6 +422,14 @@ levels() {
 shadowed_now() {
   local k
   for k in "${!SEV[@]}"; do [ "${SEV[$k]}" = ok ] || ! shadowed "$k" || echo "$k"; done
+  # Как и уровни в jobs_kept: иначе задача, снятая с тени за время простоя базы, промолчала бы.
+  [ -z "${JOBS_UNREAD:-}" ] || grep '^job:' "$prev_shadowed" 2>/dev/null || true
+}
+# Уровни вместе со списком тени — в /run, парой: следующий такт сравнивает с ними, пока они новее state.
+keep_told() { # уровни
+  local list
+  list=$(shadowed_now) # до записи: читается, возможно, тот же файл
+  { printf '%s\n' "$list" >"$STATE_TOLD.shadowed" && printf '%s\n' "$1" >"$STATE_TOLD"; } 2>/dev/null || rm -f "$STATE_TOLD"
 }
 # Замена целиком: на полном диске `sort -o` обрезал бы прежний файл, и пустое состояние получило бы свежее время.
 # Имя с pid: ручной запуск рядом с таймером не забирает чужой файл. Права явно: state читает надзор под своим
@@ -416,11 +441,14 @@ find "$STATE_DIR" -maxdepth 1 -name 'state.new*' -mmin +60 -delete 2>/dev/null #
 if { levels | sort >"$state_new" && chmod 644 "$state_new" && mv -f "$state_new" "$STATE"; }; then
   # После state: такт, прерванный здесь, повторит тревогу снятого с тени ключа, а не потеряет её.
   # Замена целиком, как у state: `>` на полном диске обнулил бы список, и снятый с тени ключ промолчал бы.
-  { shadowed_now >"$state_new" && chmod 644 "$state_new" && mv -f "$state_new" "$SHADOWED"; } || {
+  if shadowed_now >"$state_new" && chmod 644 "$state_new" && mv -f "$state_new" "$SHADOWED"; then
+    rm -f "$STATE_TOLD" "$STATE_TOLD.shadowed"
+  else
     rm -f "$state_new"
-    logger -t monitoring "${NAME}: список ключей в тени не записан в ${SHADOWED}, остаётся прежний"
-  }
-  rm -f "$STATE_FAILED" "$STATE_TOLD" "$STATE_TOLD.shadowed"
+    logger -t monitoring "${NAME}: список ключей в тени не записан в ${SHADOWED}, ждёт в ${STATE_TOLD}.shadowed"
+    keep_told "$(levels)"
+  fi
+  rm -f "$STATE_FAILED"
 else
   state_saved=0
   rm -f "$state_new"
@@ -478,11 +506,11 @@ if [ "$SUMMARY_MODE" = 1 ]; then
   [ "$state_saved" = 1 ] || note state crit "состояние проверок не записано, надзор видит прежнее" "df -h ${STATE_DIR}"
   body=$(render_summary)
   # В сводке текущие проблемы целиком: доставлена — ждать в unsent больше нечему.
-  "$ALERT_CMD" "" "$body" 9>&- && rm -f "$UNSENT" && told=1
+  "$ALERT_CMD" "" "$body" 9>&- && unsent_done && told=1
 elif [ -n "$changed$unsent" ]; then
   if "$ALERT_CMD" "" "Состояние ${NAME} изменилось:${changed}${unsent:+
 Раньше, не было доставлено:${unsent}}" 9>&-; then
-    rm -f "$UNSENT"
+    unsent_done
     told=1
   elif [ -n "$state_alert" ]; then
     # Остальное уже в unsent. Не легло и это (тот же полный диск) — тревогу о state повторит следующий такт.
@@ -492,7 +520,7 @@ elif [ -n "$changed$unsent" ]; then
 fi
 # Не сообщено и не отложено в unsent — отметки нет, и следующий такт повторит.
 if [ "$state_saved" = 0 ] && [ "$told" = 1 ]; then
-  { shadowed_now >"$STATE_TOLD.shadowed" && printf '%s\n' "$levels_now" >"$STATE_TOLD"; } 2>/dev/null || rm -f "$STATE_TOLD"
+  keep_told "$levels_now"
 fi
 
 # --- внешний свидетель -------------------------------------------------------

@@ -33,7 +33,7 @@ _llm_ledger_split_dsn() {
   local v rest out key raw
   if [[ $dsn == postgres://* || $dsn == postgresql://* ]]; then
     v=""
-    if [[ $dsn =~ ^(postgres(ql)?://[^:/@?]+):([^@/]*)@(.*)$ ]]; then
+    if [[ $dsn =~ ^(postgres(ql)?://[^:/@?]*):([^@/]*)@(.*)$ ]]; then
       dsn="${BASH_REMATCH[1]}@${BASH_REMATCH[4]}"
       v=${BASH_REMATCH[3]}
     fi
@@ -42,6 +42,8 @@ _llm_ledger_split_dsn() {
       v=${BASH_REMATCH[3]}
       dsn=${dsn%[?&]}
     fi
+    # В адресе всё ещё «…:…@» или вторая «@»: в пароле незакодированные / или @, и часть его осталась бы в адресе.
+    [[ ${dsn%%\?*} =~ ://(.*:.*@|.*@.*@) ]] && return 1
     [[ ${dsn,,} =~ [?\&][a-z]*password= || $dsn =~ [?\&][^=\&]*% ]] && return 1
     [ -n "$v" ] || return 0
     v=${v//\\/\\\\}
