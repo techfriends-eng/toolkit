@@ -32,8 +32,11 @@ _llm_ledger_psql() (
 _llm_ledger_split_dsn() {
   local v rest out key raw
   if [[ $dsn == postgres://* || $dsn == postgresql://* ]]; then
+    # [имя@]узел[:порт][,узел[:порт]…][/база][?имя=значение&…]
+    local host='(\[[^]/@]*\]|[^]:/@?,[]*)(:[0-9]*)?'
+    local url_re="^postgres(ql)?://([^:/@]*@)?$host(,$host)*(/[^@?]*)?(\\?([^=&@:/?]+=[^&]*(&[^=&@:/?]+=[^&]*)*)?)?\$"
     v=""
-    if [[ $dsn =~ ^(postgres(ql)?://[^:/@?]+):([^@/]*)@(.*)$ ]]; then
+    if [[ $dsn =~ ^(postgres(ql)?://[^:/@]*):([^@/]*)@(.*)$ ]]; then
       dsn="${BASH_REMATCH[1]}@${BASH_REMATCH[4]}"
       v=${BASH_REMATCH[3]}
     fi
@@ -42,6 +45,9 @@ _llm_ledger_split_dsn() {
       v=${BASH_REMATCH[3]}
       dsn=${dsn%[?&]}
     fi
+    # Остаток обязан читаться как адрес целиком: иначе в пароле незакодированные «/», «@» или «?», и часть его осталась
+    # бы в адресе. Имя и пароль libpq берёт до первой «@» перед «/», «?» их не обрывает.
+    [[ $dsn =~ $url_re ]] || return 1
     [[ ${dsn,,} =~ [?\&][a-z]*password= || $dsn =~ [?\&][^=\&]*% ]] && return 1
     [ -n "$v" ] || return 0
     v=${v//\\/\\\\}

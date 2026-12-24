@@ -26,6 +26,7 @@ note() {
 grade() {
   if [ "$1" -ge "$3" ]; then echo crit; elif [ "$1" -ge "$2" ]; then echo warn; else echo ok; fi
 }
+journal_present() { [ -z "${NO_JOURNAL:-}" ]; }
 reset() {
   SEV=()
   VAL=()
@@ -330,6 +331,22 @@ is "tg: запись без имени видна" "tg_poll_errors:?" warn
   echo "fetch failed" >"$tmp/new.log"
   [ -z "$(tgpoll_lines log "$tmp")" ] && [ -z "$(tgpoll_lines log "$tmp/old.log")" ] && [ -n "$(tgpoll_lines log "$tmp/new.log")" ]
 ) && ok "tg: log — только свежий файл, каталог не обходится" || bad "tg: log — только свежий файл" "строки не те"
+
+# Файл есть, а чтение отказало; у юнита нет файлов журнала — «не прочитано», а не «0 ошибок».
+mkdir -p "$tmp/eio" "$tmp/nofind"
+printf '#!/usr/bin/env bash\necho "tail: error reading: Input/output error" >&2\nexit 1\n' | tee "$tmp/eio/tail" >"$tmp/nofind/find"
+printf '#!/usr/bin/env bash\necho loaded\n' >"$tmp/eio/systemctl"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp/eio/journalctl"
+chmod +x "$tmp/eio/"* "$tmp/nofind/find"
+(
+  unset -f tgpoll_lines
+  . "$HERE/tgpoll.sh"
+  PATH="$tmp/eio:$PATH" TG_POLLERS="eio=log:$tmp/new.log old=log:$tmp/old.log" tgpoll_check
+  PATH="$tmp/nofind:$PATH" TG_POLLERS="find=log:$tmp/new.log" tgpoll_check
+  PATH="$tmp/eio:$PATH" NO_JOURNAL=1 TG_POLLERS="nojournal=unit:live" tgpoll_check
+  for k in eio old find nojournal; do echo "$k=${SEV[tg_poll_errors:$k]}"; done
+) >"$tmp/eio.out"
+[ "$(tr '\n' ' ' <"$tmp/eio.out")" = "eio=warn old=ok find=warn nojournal=warn " ] && ok "tg: отказ чтения лога, find и журнала — warn" || bad "tg: отказ чтения" "$(cat "$tmp/eio.out")"
 
 # Источника нет или выражение битое — «не проверено», а не «0 ошибок».
 mkdir -p "$tmp/sd"

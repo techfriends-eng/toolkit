@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Единый сторож Telegram-поллеров (план мониторинга 12.12, MON-11, замечание F-12).
-# Подключается из check.sh; нужны note и grade. Сам getUpdates проверка не зовёт (ручной опрос запрещён:
+# Подключается из check.sh; нужны note, grade и journal_present. Сам getUpdates проверка не зовёт (ручной опрос запрещён:
 # второй поллер на том же токене даёт Conflict) — смотрит только следы работы бота.
 #
 # /etc/monitoring.env (пусто — проверка выключена):
@@ -25,18 +25,20 @@ TGPOLL_CONFLICT_RE='terminated by other getUpdates|Conflict.*getUpdates|getUpdat
 # Строки источника за последний час. Отдельной функцией — чтобы тест подменил её.
 # Код 1 — источника нет или он не читается: тишина тогда ничего не говорит о поллере.
 tgpoll_lines() { # вид значение
-  local load
+  local load fresh
   case "$1" in
     unit)
       # journalctl на незнакомый юнит молчит с кодом 0, поэтому спрашивается systemd.
       load=$(systemctl show --property=LoadState --value -- "$2" 2>/dev/null)
       [ -n "$load" ] && [ "$load" != not-found ] || return 1
+      journal_present || return 1
       journalctl -u "$2" --since '-1 hour' --no-pager -o cat 2>/dev/null || return 1
       ;;
     log)
       [ -f "$2" ] && [ -r "$2" ] || return 1
       # У лога нет общих меток времени: берётся хвост, и только если файл менялся за последний час.
-      [ -n "$(find "$2" -maxdepth 0 -type f -mmin -60 2>/dev/null)" ] && tail -n 200 "$2" 2>/dev/null
+      fresh=$(find "$2" -maxdepth 0 -type f -mmin -60 2>/dev/null) || return 1
+      [ -z "$fresh" ] || tail -n 200 "$2" 2>/dev/null || return 1
       ;;
   esac
   return 0

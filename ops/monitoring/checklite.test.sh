@@ -184,6 +184,50 @@ rm -f "$tmp/sent"
 run >/dev/null
 grep -qs '🟡 new:a: беда' "$tmp/sent" && grep -qs 'в тени не записан' "$tmp/logged" && ! compgen -G "$tmp/state/state.new*" >/dev/null && ok "список тени не записался: прежний цел, сбой в журнале" || bad "запись списка тени" "$(cat "$tmp/sent" "$tmp/logged" 2>/dev/null) $(ls "$tmp/state")"
 
+# Первый раз в тени, а список тени не записался: уровни и список ждут парой в /run, и снятый с тени ключ не молчит.
+fresh
+rm -f "${tmp:?}/run/"*
+echo 'note new:a warn беда' >"$tmp/checks/s.sh"
+printf '#!/usr/bin/env bash\n[[ "${!#}" == */shadowed ]] && exit 1\nexec "%s" "$@"\n' "$(command -v mv)" >"$tmp/stub/mv"
+chmod +x "$tmp/stub/mv"
+run PATH="$tmp/stub:$PATH" MONITOR_SHADOW="new:*" >/dev/null
+[ ! -e "$tmp/state/shadowed" ] || bad "подготовка: список тени" "записан"
+# Часы файловой системы грубые: пара и state с одним временем, верна пара.
+touch -r "$tmp/state/state" "$tmp/run/monitoring-state-told"
+rm -f "$tmp/sent"
+for _ in 1 2; do run PATH="$tmp/stub:$PATH" >/dev/null; done
+[ "$(grep -c '🟡 new:a: беда' "$tmp/sent" 2>/dev/null)" = 1 ] && ok "список тени не пишется: снятый с тени ключ сообщает о себе один раз" || bad "пара уровней и тени" "$(cat "$tmp/sent" 2>/dev/null)"
+rm -f "$tmp/sent"
+run >/dev/null
+[ ! -e "$tmp/sent" ] && [ ! -e "$tmp/run/monitoring-state-told" ] && ok "запись вернулась: пара в /run снята, повтора нет" || bad "пара после восстановления" "$(cat "$tmp/sent" 2>/dev/null) $(ls "$tmp/run")"
+
+# Задача в тени, база не ответила, тень сняли: после возврата базы приходит одна тревога.
+fresh
+echo 'note job:a crit провал' >"$tmp/checks/s.sh"
+run MONITOR_SHADOW="job:*" >/dev/null
+echo 'JOBS_UNREAD=1' >"$tmp/checks/s.sh"
+for _ in 1 2; do run MONITOR_SHADOW="job:*" >/dev/null; done
+run >/dev/null
+rm -f "$tmp/sent"
+echo 'note job:a crit провал' >"$tmp/checks/s.sh"
+for _ in 1 2; do run >/dev/null; done
+[ "$(grep -c '🔴 job:a: провал' "$tmp/sent" 2>/dev/null)" = 1 ] && ok "тень непрочитанной задачи помнится: после снятия одна тревога" || bad "тень непрочитанной задачи" "$(cat "$tmp/sent" 2>/dev/null)"
+
+# Диск стал только для чтения: доставленная очередь не удаляется, но второй раз не уходит. Дописанное позже уходит.
+fresh
+run MONITORING_ALERT_CMD=false >/dev/null
+printf '#!/usr/bin/env bash\n[[ "${!#}" == */unsent ]] && exit 1\nexec "%s" "$@"\n' "$(command -v rm)" >"$tmp/stub/rm"
+chmod +x "$tmp/stub/rm"
+rm -f "$tmp/sent"
+for _ in 1 2 3; do run PATH="$tmp/stub:$PATH" >/dev/null; done
+[ "$(grep -c 'не было доставлено' "$tmp/sent")" = 1 ] && [ -s "$tmp/state/unsent" ] && ok "очередь не удаляется: доставленное не повторяется" || bad "повтор доставленной очереди" "$(cat "$tmp/sent")"
+printf '\n[24.12 10:00]\n🔴 поздняя: беда' >>"$tmp/state/unsent"
+rm -f "$tmp/sent"
+run PATH="$tmp/stub:$PATH" >/dev/null
+grep -qs 'поздняя' "$tmp/sent" && ! grep -q 'agent:orphaned' "$tmp/sent" && ok "очередь не удаляется: дописанное уходит без доставленного" || bad "дописанное в очередь" "$(cat "$tmp/sent" 2>/dev/null)"
+run >/dev/null
+[ ! -e "$tmp/run/monitoring-unsent-told" ] || run >/dev/null
+
 # Уровни в /run пережили откат: state с тех пор писала прежняя версия, верен он.
 fresh
 echo 'note a crit беда' >"$tmp/checks/s.sh"
@@ -210,6 +254,9 @@ grep -q '^journal=ok|0 ошибок' <<<"$out" && ok "пустой журнал 
 printf '%s\n' '{"SYSLOG_IDENTIFIER":"app","MESSAGE":"раз\nдва\nтри"}' '{"SYSLOG_IDENTIFIER":"sshd","MESSAGE":"скан"}' '{"SYSLOG_IDENTIFIER":"app","MESSAGE":"ещё"}' >"$JOURNAL"
 out=$(dry)
 grep -q '^journal=ok|2 ошибок' <<<"$out" && ok "журнал считает записи, без фона" || bad "записи журнала" "$(grep '^journal' <<<"$out")"
+stub journalctl 'echo "No journal files were found." >&2; echo "-- No entries --"'
+out=$(dry)
+grep -q '^journal=warn|журнал не прочитан' <<<"$out" && ok "файлов журнала нет — warn, а не «0 ошибок»" || bad "нет файлов журнала" "$(grep '^journal' <<<"$out")"
 stub journalctl 'exit 1'
 out=$(dry)
 grep -q '^journal=warn|журнал не прочитан' <<<"$out" && ok "журнал не прочитан — warn, а не «0 ошибок»" || bad "нечитаемый журнал" "$(grep '^journal' <<<"$out")"
