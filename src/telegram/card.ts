@@ -8,7 +8,7 @@ import type { TelegramClient } from "./api.ts";
 
 const CALLBACK_LIMIT_BYTES = 64;
 
-/** Предел текста сообщения Telegram, в единицах UTF-16 — в них же считаются смещения entities. */
+/** Предел текста сообщения Telegram, в символах Unicode: эмодзи — один. Смещения entities при этом в единицах UTF-16. */
 const TEXT_LIMIT = 4096;
 
 /** `<prefix>:<action>:<id>`; длиннее 64 байт Telegram не примет — ошибка сразу, а не на отправке. */
@@ -53,12 +53,10 @@ export function markedText(text: string, mark: string): string {
   return `${text}\n\n${mark}`;
 }
 
-/** Начало текста не длиннее `max`, с «…» вместо хвоста; пара эмодзи не рвётся. */
+/** Начало текста не длиннее `max` символов Unicode, с «…» вместо хвоста; пара эмодзи не рвётся. */
 function clip(text: string, max: number): string {
-  if (text.length <= max) return text;
-  let cut = Math.max(max - 1, 0);
-  if (/[\uD800-\uDBFF]/.test(text[cut - 1] ?? "")) cut--;
-  return `${text.slice(0, cut)}…`;
+  const chars = [...text];
+  return chars.length <= max ? text : `${chars.slice(0, Math.max(max - 1, 0)).join("")}…`;
 }
 
 /**
@@ -74,15 +72,16 @@ function clipEntities(entities: unknown[], end: number): unknown[] {
 /**
  * Закрыть карточку: текст с пометкой, исходные entities, кнопки сняты. Отправлять `parse_mode`
  * нельзя — текст приходит от Telegram уже без HTML, разметка живёт в entities. Не помещается вместе с
- * пометкой в 4096 знаков — режется текст, а не пометка: иначе карточка осталась бы с живыми кнопками.
+ * пометкой в 4096 знаков — режется текст, а пометка только если не влезает и без него: иначе карточка осталась бы с живыми кнопками.
  */
 export async function closeCard(
   tg: TelegramClient,
   card: { chatId: string | number; messageId: number; text: string; entities?: unknown[] },
   mark: string,
 ): Promise<void> {
-  const shortMark = clip(mark, TEXT_LIMIT / 2);
-  const text = clip(card.text, TEXT_LIMIT - markedText("", shortMark).length);
+  // Один символ остаётся тексту: на его месте будет «…».
+  const shortMark = clip(mark, TEXT_LIMIT - markedText("", "").length - 1);
+  const text = clip(card.text, TEXT_LIMIT - [...markedText("", shortMark)].length);
   const entities = card.entities ?? [];
   await tg.call("editMessageText", {
     chat_id: card.chatId,

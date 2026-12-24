@@ -10,6 +10,9 @@ import { pendingMigrations } from "./migration-plan.ts";
  */
 const LOCK_SQL = "SELECT pg_advisory_xact_lock(7203918264455170)";
 
+/** Явно: при `default_transaction_isolation = repeatable read` запрос после замка видел бы снимок до него и миграция пошла бы второй раз. */
+const BEGIN_SQL = "BEGIN ISOLATION LEVEL READ COMMITTED";
+
 /**
  * Применяет миграции из `dir` к Postgres. Каждый файл выполняется в своей транзакции и
  * записывается в `_migrations`, поэтому повторный запуск безопасен (handbook standards/07-deploy.md). Одновременные
@@ -54,7 +57,7 @@ export async function applyMigrations(
   const applied: string[] = [];
   // И создание таблицы под замком: два CREATE TABLE IF NOT EXISTS сразу роняют один из запусков.
   try {
-    await client.query("BEGIN");
+    await client.query(BEGIN_SQL);
     await client.query(LOCK_SQL);
     await client.query(
       "CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())",
@@ -70,7 +73,7 @@ export async function applyMigrations(
   for (const { name } of pendingMigrations(entries, done)) {
     const sql = await readFile(join(dir, name), "utf8");
     try {
-      await client.query("BEGIN");
+      await client.query(BEGIN_SQL);
       await client.query(LOCK_SQL);
       const raced = await client.query("SELECT 1 FROM _migrations WHERE name = $1", [name]);
       if (raced.rows.length > 0) {

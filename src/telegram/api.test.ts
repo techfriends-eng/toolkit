@@ -117,7 +117,7 @@ test("splitTelegram не режет эмодзи пополам", () => {
     assert.equal(Buffer.from(c).toString(), c);
 });
 
-const flood = (retry_after?: number) => ({
+const flood = (retry_after?: unknown) => ({
   ok: false,
   error_code: 429,
   description: "Too Many Requests",
@@ -152,6 +152,19 @@ test("429: просит дольше предела или не говорит �
       assert.equal(e.retryAfter, expected);
       return true;
     });
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test("429: испорченный retry_after — ошибка сразу, без повторов", async () => {
+  const sleep = async () => assert.fail("ждать не должен");
+  for (const after of [1e-20, 0.5, true, "5", [5], -1, 0, null]) {
+    const f = fakeFetch([flood(after)]);
+    const tg = createTelegram({ token: "T", fetch: f.impl, sleep });
+    await assert.rejects(
+      tg.call("getMe"),
+      (e: unknown) => e instanceof TelegramError && e.retryAfter === undefined,
+    );
     assert.equal(f.calls.length, 1);
   }
 });
