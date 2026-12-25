@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Сборка настроек и создание сервера на поддельном aws. Сети и секретов не нужно.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+cat > "$T/demo.conf" <<C
+NETWORK=demo
+INSTANCE_NAME=demo-wp
+STATIC_IP_NAME=demo-ip
+KEY_PAIR_NAME=demo-key
+SSH_KEY_PATH="\$HOME/.ssh/demo"
+SSH_ALIAS=demo-wp
+BASE_DIR=$T/demo-network
+RCLONE_DIR=backups/demo
+BACKUP_FILES=()
+BACKUP_FILES_OPTIONAL=()
+SITES=("one|one.example|One|en_US" "reserve||Reserve|es_MX")
+NGINX_VOLUMES=()
+MU_PLUGINS=""
+C
+run() { bash "$HERE/lightsail-wp.sh" "$T/demo.conf" "$@"; }
+
+run render "$T/out"
+grep -q 'container_name: demo_mariadb' "$T/out/docker-compose.yml" || fail "имя контейнера"
+# shellcheck disable=SC2016
+grep -q 'WORDPRESS_DB_PASSWORD: ${DB_PASS_ONE}' "$T/out/docker-compose.yml" || fail "пароль не из .env"
+[ "$(grep -c '^server {' "$T/out/sites.conf")" = 2 ] || fail "резервный сайт попал в nginx"
+grep -q 'listen 443 ssl default_server;' "$T/out/sites.conf" || fail "нет HTTPS"
+bash -n "$T/out/05-backup-to-cloud.sh"
+grep -q '^REQUIRED_SITES=" wp_one "$' "$T/out/05-backup-to-cloud.sh" || fail "обязательные сайты в копии"
+
+mkdir -p "$T/bin" "$T/home" "$T/s"
+cat > "$T/bin/aws" <<A
+#!/usr/bin/env bash
+S=$T/s; echo "\$*" >> $T/log
+case "\$*" in
+  *get-caller-identity*) echo 853783831321 ;;
+  *get-bundles*) echo "\${PLAN-small_3_0}" ;;
+  *get-key-pairs*) cat \$S/key 2>/dev/null ;;
+  *import-key-pair*) echo demo-key > \$S/key ;;
+  *get-instances*) cat \$S/inst 2>/dev/null ;;
+  *create-instances*) echo small_3_0 > \$S/inst ;;
+  *get-instance-state*) echo running ;;
+  *get-static-ips*) cat \$S/ip 2>/dev/null ;;
+  *allocate-static-ip*) echo demo-ip > \$S/ip ;;
+  *attachedTo*) cat \$S/att 2>/dev/null || echo None ;;
+  *attach-static-ip*) echo demo-wp > \$S/att ;;
+  *ipAddress*) echo 203.0.113.7 ;;
+esac
+exit 0
+A
+# shellcheck disable=SC2016
+printf '#!/usr/bin/env bash\n[ "$1" = -y ] && echo "ssh-ed25519 AAAA" || { for a; do f=$a; done; echo x > "$f"; }\n' > "$T/bin/ssh-keygen"
+chmod +x "$T/bin/"*
+# Скрипт сам ставит пути Homebrew вперёд, поэтому подмена задаётся функцией окружения bash.
+aws() { "$T/bin/aws" "$@"; }; ssh-keygen() { "$T/bin/ssh-keygen" "$@"; }
+export -f aws ssh-keygen; export T HOME="$T/home"
+if PLAN="" run provision >/dev/null 2>&1; then fail "другая цена должна остановить"; fi
+if grep -q create-instances "$T/log"; then fail "сервер создан при другой цене"; fi
+run provision >/dev/null; run provision >/dev/null
+[ "$(grep -c create-instances "$T/log")" = 1 ] || fail "повторный запуск создал второй сервер"
+[ "$(grep -c '^Host demo-wp$' "$HOME/.ssh/config")" = 1 ] || fail "ssh config"
+echo "PASS lightsail-wp"
