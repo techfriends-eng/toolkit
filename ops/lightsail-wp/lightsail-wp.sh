@@ -10,7 +10,7 @@
 # На сервере:
 #   bootstrap-host  swap, UFW, rclone, Docker (sudo)
 #   deploy-stack    .env, init.sql, docker-compose.yml, sites.conf, запуск контейнеров
-#   setup-sites     WordPress, тема, плагины, рубрики, страницы, пароль приложения (нужен ADMIN_EMAIL)
+#   setup-sites     WordPress, тема, плагины, рубрики, страницы, пароль приложения
 #   update-author   имя автора вместо логина администратора
 #   write-lock      versions.lock
 #   install-backup  ночная копия в rclone и cron 03:00 UTC
@@ -59,6 +59,9 @@ NET="${NETWORK}_net"
 upper() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
 opt() { local v="$1_$2"; printf '%s' "${!v:-}"; }
 split_site() { IFS='|' read -r KEY DOMAIN TITLE LOCALE <<< "$1"; WP="wp_$KEY"; PASS_VAR="DB_PASS_$(upper "$KEY")"; }
+
+# Сайт до открытия: ключ в CLOSED_SITES. Наружу 401, общий вход в wp-credentials.txt, REST открыт (свой вход).
+is_closed() { [[ " ${CLOSED_SITES:-} " == *" $1 "* ]]; }
 
 docker_cmd() { if docker info >/dev/null 2>&1; then docker "$@"; else sudo docker "$@"; fi; }
 
@@ -259,10 +262,17 @@ YML
 render_nginx() {
   local s port first=" default_server" extra
   [ -z "${NGINX_HEAD:-}" ] || printf '%s\n\n' "$NGINX_HEAD"
+  [ -z "${CLOSED_SITES:-}" ] || printf 'map $request_uri $site_closed {\n    default "Closed";\n    "~^/wp-json/" off;\n}\n\n'
   for s in "${SITES[@]}"; do
     split_site "$s"
     [ -n "$DOMAIN" ] || continue
     extra="$(opt NGINX_SITE "$KEY")"
+    # shellcheck disable=SC2016
+    if is_closed "$KEY"; then
+      extra="${extra:+$extra
+}    auth_basic \$site_closed;
+    auth_basic_user_file /etc/nginx/conf.d/htpasswd;"
+    fi
     for port in 80 443; do
       echo "server {"
       if [ "$port" = 443 ]; then echo "    listen 443 ssl$first;"; echo "    http2 on;"; else echo "    listen 80;"; fi
@@ -317,6 +327,15 @@ ensure_env() {
   done
 }
 
+ensure_closed_login() {
+  local pass f="$BASE_DIR/nginx/conf.d/htpasswd"
+  if [ -z "${CLOSED_SITES:-}" ] || [ -s "$f" ]; then return 0; fi
+  pass="$(openssl rand -hex 10)"
+  printf 'preview:%s\n' "$(printf '%s' "$pass" | openssl passwd -apr1 -stdin)" > "$f"
+  chmod 644 "$f"   # рабочий процесс nginx не root; в файле только хеш
+  echo "вход до открытия сайта | user: preview | pass: $pass" >> "$CREDS_FILE"
+}
+
 # Работающий сервер не переписывается молча: сначала показать разницу, замена только с APPLY=1.
 install_file() {
   local new="$1" dst="$2"
@@ -342,6 +361,7 @@ deploy_stack() {
   install_file "$tmp/compose" "$BASE_DIR/docker-compose.yml"
   install_file "$tmp/nginx" "$BASE_DIR/nginx/conf.d/sites.conf"
   ensure_env
+  ensure_closed_login
   load_env
   for s in "${SITES[@]}"; do
     split_site "$s"
@@ -381,19 +401,32 @@ wp_cli() {
 }
 
 setup_one_site() {
-  local pass have item title pid f mu_dir
+  local pass have item title pid f mu_dir email login
+  email="$(opt ADMIN_EMAIL "$KEY")"; email="${email:-${ADMIN_EMAIL:-}}"
+  [ -n "$email" ] || die "задайте ADMIN_EMAIL_$KEY или ADMIN_EMAIL, почту администратора WordPress"
   echo "== $DOMAIN"
   for _ in $(seq 1 30); do docker_cmd exec "$WP" test -s /var/www/html/wp-config.php && break; sleep 2; done
   if ! wp_cli core is-installed 2>/dev/null; then
     pass="$(openssl rand -hex 12)"
     wp_cli core install --url="https://$DOMAIN" --title="$TITLE" --admin_user="$ADMIN_USER" \
-      --admin_password="$pass" --admin_email="$ADMIN_EMAIL" --skip-email
+      --admin_password="$pass" --admin_email="$email" --skip-email
     echo "$WP | https://$DOMAIN/wp-admin/ | user: $ADMIN_USER | pass: $pass" >> "$CREDS_FILE"
     wp_cli option update blog_public "$BLOG_PUBLIC"
     [ "$LOCALE" = en_US ] || wp_cli language core install "$LOCALE" --activate
     wp_cli rewrite structure '/%postname%/' --hard
     wp_cli plugin delete hello akismet || true
     wp_cli post delete 1 2 --force || true
+  fi
+
+  # Второй администратор: SECOND_ADMIN="логин|почта|имя|адрес автора". Письмо WordPress ему не отправляет.
+  if [ -n "${SECOND_ADMIN:-}" ]; then
+    IFS='|' read -r login email title pid <<< "$SECOND_ADMIN"
+    if ! wp_cli user get "$login" --field=ID >/dev/null 2>&1; then
+      pass="$(openssl rand -hex 12)"
+      wp_cli user create "$login" "$email" --role=administrator --user_pass="$pass" --display_name="$title" \
+        --nickname="$title" --user_nicename="$pid" --porcelain >/dev/null
+      echo "$WP | https://$DOMAIN/wp-admin/ | user: $login | pass: $pass" >> "$CREDS_FILE"
+    fi
   fi
 
   while IFS= read -r item; do
@@ -544,7 +577,9 @@ check_sites() {
     [ -n "$DOMAIN" ] || continue
     code="$(curl -s -o /dev/null -m 20 -w '%{http_code}' "https://$DOMAIN/" || true)"
     case "$code" in
-      200) echo "[OK] $DOMAIN: 200" ;;
+      200) if is_closed "$KEY"; then echo "[ОШИБКА] $DOMAIN открыт, а должен быть закрыт"; bad=1; else echo "[OK] $DOMAIN: 200"; fi ;;
+      401) if is_closed "$KEY"; then echo "[OK] $DOMAIN: 401, закрыт до открытия"; continue; fi
+           echo "[ОШИБКА] $DOMAIN закрыт паролем"; bad=1 ;;
       000) echo "[ОШИБКА] $DOMAIN не отвечает: нет записи DNS в Cloudflare"; bad=1 ;;
       521|522) echo "[ОШИБКА] $DOMAIN: $code, Cloudflare не достучался до порта 443 сервера"; bad=1 ;;
       525|526) echo "[ОШИБКА] $DOMAIN: $code, Cloudflare не принял сертификат сервера"; bad=1 ;;
@@ -559,18 +594,16 @@ check_sites() {
   return "$bad"
 }
 
-need_email() { : "${ADMIN_EMAIL:?СТОП: задайте ADMIN_EMAIL, почту администратора WordPress}"; }
-
 case "$MODE" in
   provision)      provision ;;
   bootstrap-host) on_server; bootstrap_host ;;
   deploy-stack)   on_server; deploy_stack ;;
-  setup-sites)    on_server; need_email; each_site setup_one_site ;;
+  setup-sites)    on_server; each_site setup_one_site ;;
   update-author)  on_server; each_site author_one_site ;;
   write-lock)     on_server; write_lock ;;
   install-backup) on_server; install_backup ;;
   backup-now)     on_server; sudo bash "$BACKUP_SCRIPT" ;;
-  all)            on_server; need_email; bootstrap_host; deploy_stack; each_site setup_one_site; each_site author_one_site; write_lock ;;
+  all)            on_server; bootstrap_host; deploy_stack; each_site setup_one_site; each_site author_one_site; write_lock ;;
   render)         out="${3:?СТОП: укажите папку}"; mkdir -p "$out"
                   render_compose > "$out/docker-compose.yml"; render_nginx > "$out/sites.conf"; render_backup > "$out/05-backup-to-cloud.sh" ;;
   check)          check_sites ;;

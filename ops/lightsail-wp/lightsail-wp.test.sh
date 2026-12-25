@@ -27,6 +27,9 @@ grep -q 'container_name: demo_mariadb' "$T/out/docker-compose.yml" || fail "им
 grep -q 'WORDPRESS_DB_PASSWORD: ${DB_PASS_ONE}' "$T/out/docker-compose.yml" || fail "пароль не из .env"
 [ "$(grep -c '^server {' "$T/out/sites.conf")" = 2 ] || fail "резервный сайт попал в nginx"
 grep -q 'listen 443 ssl default_server;' "$T/out/sites.conf" || fail "нет HTTPS"
+if grep -q auth_basic "$T/out/sites.conf"; then fail "сайт закрыт без CLOSED_SITES"; fi
+CLOSED_SITES=one run render "$T/closed"
+[ "$(grep -c 'auth_basic_user_file' "$T/closed/sites.conf")" = 2 ] || fail "CLOSED_SITES не закрыл оба порта"
 bash -n "$T/out/05-backup-to-cloud.sh"
 grep -q '^REQUIRED_SITES=" wp_one "$' "$T/out/05-backup-to-cloud.sh" || fail "обязательные сайты в копии"
 
