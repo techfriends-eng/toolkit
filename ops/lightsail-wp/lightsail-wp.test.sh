@@ -30,6 +30,15 @@ grep -q 'listen 443 ssl default_server;' "$T/out/sites.conf" || fail "нет HTT
 if grep -q auth_basic "$T/out/sites.conf"; then fail "сайт закрыт без CLOSED_SITES"; fi
 CLOSED_SITES=one run render "$T/closed"
 [ "$(grep -c 'auth_basic_user_file' "$T/closed/sites.conf")" = 2 ] || fail "CLOSED_SITES не закрыл оба порта"
+# Пароль снят только с простого пути REST. Обход через .. или % вёл бы к форме входа.
+rule="$(sed -n 's/^ *"~\(.*\)" off;$/\1/p' "$T/closed/sites.conf")"
+[ -n "$rule" ] || fail "нет правила REST"
+for u in '/wp-json/wp/v2/posts' '/wp-json/wp/v2/posts?search=a.b%20c'; do grep -qE "$rule" <<< "$u" || fail "REST закрыт: $u"; done
+for u in / /wp-login.php '/wp-json/../' '/wp-json/%2e%2e/wp-login.php' '/wp-json/x/..%2f..%2fwp-login.php' '/wp-json/../?a=1'; do
+  if grep -qE "$rule" <<< "$u"; then fail "пароль обходится: $u"; fi
+done
+sed 's/one|one.example/One;x|one.example/' "$T/demo.conf" > "$T/bad.conf"
+if bash "$HERE/lightsail-wp.sh" "$T/bad.conf" render "$T/bad" >/dev/null 2>&1; then fail "неверный ключ сайта принят"; fi
 bash -n "$T/out/05-backup-to-cloud.sh"
 grep -q '^REQUIRED_SITES=" wp_one "$' "$T/out/05-backup-to-cloud.sh" || fail "обязательные сайты в копии"
 
@@ -44,6 +53,8 @@ case "\$*" in
   *import-key-pair*) echo demo-key > \$S/key ;;
   *get-instances*) cat \$S/inst 2>/dev/null ;;
   *create-instances*) echo small_3_0 > \$S/inst ;;
+  *get-instance-port-states*) cat \$S/ports 2>/dev/null || printf '22\t22\ttcp\n80\t80\ttcp\n' ;;
+  *put-instance-public-ports*) printf '443\t443\ttcp\n22\t22\ttcp\n80\t80\ttcp\n' > \$S/ports ;;
   *get-instance-state*) echo running ;;
   *get-static-ips*) cat \$S/ip 2>/dev/null ;;
   *allocate-static-ip*) echo demo-ip > \$S/ip ;;
@@ -63,5 +74,14 @@ if PLAN="" run provision >/dev/null 2>&1; then fail "другая цена до�
 if grep -q create-instances "$T/log"; then fail "сервер создан при другой цене"; fi
 run provision >/dev/null; run provision >/dev/null
 [ "$(grep -c create-instances "$T/log")" = 1 ] || fail "повторный запуск создал второй сервер"
+[ "$(grep -c put-instance-public-ports "$T/log")" = 1 ] || fail "повторный запуск переписал порты"
+printf '22\t22\ttcp\n8443\t8443\ttcp\n' > "$T/s/ports"
+if run provision >/dev/null 2>&1; then fail "чужие порты должны остановить"; fi
+[ "$(grep -c put-instance-public-ports "$T/log")" = 1 ] || fail "порты работающего сервера заменены без APPLY=1"
+APPLY=1 run provision >/dev/null
+[ "$(grep -c put-instance-public-ports "$T/log")" = 2 ] || fail "APPLY=1 не исправил порты"
+rm "$HOME/.ssh/demo"
+if run provision >/dev/null 2>&1; then fail "ключ есть в AWS, а файла нет: должен остановиться"; fi
+[ ! -e "$HOME/.ssh/demo" ] || fail "создан ключ, которым к серверу не войти"
 [ "$(grep -c '^Host demo-wp$' "$HOME/.ssh/config")" = 1 ] || fail "ssh config"
 echo "PASS lightsail-wp"

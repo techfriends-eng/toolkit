@@ -63,7 +63,14 @@ split_site() { IFS='|' read -r KEY DOMAIN TITLE LOCALE <<< "$1"; WP="wp_$KEY"; P
 # Сайт до открытия: ключ в CLOSED_SITES. Наружу 401, общий вход в wp-credentials.txt, REST открыт (свой вход).
 is_closed() { [[ " ${CLOSED_SITES:-} " == *" $1 "* ]]; }
 
-docker_cmd() { if docker info >/dev/null 2>&1; then docker "$@"; else sudo docker "$@"; fi; }
+# Имя ключа уходит в SQL и имена контейнеров, домен в nginx: лишних символов быть не должно.
+for s in "${SITES[@]}"; do
+  split_site "$s"
+  [[ "$KEY" =~ ^[a-z][a-z0-9_]*$ ]] || die "ключ сайта '$KEY': только a-z, 0-9 и _"
+  [[ -z "$DOMAIN" || "$DOMAIN" =~ ^[a-z0-9.-]+$ ]] || die "домен '$DOMAIN' записан неверно"
+done
+
+docker_cmd() { if docker info >/dev/null 2>&1; then docker "$@"; else sudo -E docker "$@"; fi; }
 
 on_server() {
   local d
@@ -73,11 +80,20 @@ on_server() {
   done
 }
 
-load_env() { set -a; . "$BASE_DIR/.env"; set +a; }
+# Из .env нужны только пароли баз. Файл читается построчно и не выполняется.
+load_env() {
+  local line v
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ "$line" =~ ^DB_[A-Z0-9_]+= ]] || continue
+    v="${line#*=}"; v="${v%$'\r'}"
+    case "$v" in \"*\"|\'*\') v="${v:1:${#v}-2}" ;; esac
+    printf -v "${line%%=*}" '%s' "$v"
+  done < "$BASE_DIR/.env"
+}
 
 # ---------------------------------------------------------------- Mac
 provision() {
-  local got pub="" where user_data have found state att ip ports
+  local got pub="" where user_data have found state att ip ports p created=0
   ls_aws() { aws lightsail --region "$AWS_REGION" "$@"; }
   export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
@@ -95,8 +111,11 @@ provision() {
     [[ "$pub" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+(\ [A-Za-z0-9@._-]+)?$ ]] || die "$AGENT_PUB_FROM не похож на открытый ключ"
   fi
   mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
-  [ -f "$SSH_KEY_PATH" ] || ssh-keygen -q -t ed25519 -N "" -C "$INSTANCE_NAME" -f "$SSH_KEY_PATH"
   have="$(ls_aws get-key-pairs --query "keyPairs[?name=='$KEY_PAIR_NAME'].name" --output text)"
+  if [ ! -f "$SSH_KEY_PATH" ]; then
+    [ -z "$have" ] || die "ключ $KEY_PAIR_NAME есть в AWS, а файла $SSH_KEY_PATH здесь нет: новый ключ к серверу не подойдёт"
+    ssh-keygen -q -t ed25519 -N "" -C "$INSTANCE_NAME" -f "$SSH_KEY_PATH"
+  fi
   [ -n "$have" ] || ls_aws import-key-pair --key-pair-name "$KEY_PAIR_NAME" \
     --public-key-base64 "$(ssh-keygen -y -f "$SSH_KEY_PATH")" >/dev/null
 
@@ -111,6 +130,7 @@ echo '$pub' >> /home/ubuntu/.ssh/authorized_keys"
     ls_aws create-instances --instance-names "$INSTANCE_NAME" --availability-zone "$AWS_AZ" \
       --blueprint-id "$BLUEPRINT_ID" --bundle-id "$BUNDLE_ID" --key-pair-name "$KEY_PAIR_NAME" \
       --user-data "$user_data" >/dev/null
+    created=1
   fi
   state=""
   for _ in $(seq 1 60); do
@@ -121,18 +141,28 @@ echo '$pub' >> /home/ubuntu/.ssh/authorized_keys"
   [ "$state" = running ] || die "сервер не запустился за 5 минут, повторите ту же команду"
 
   echo "4. Постоянный IP и порты"
+  # У сервера, который уже был, порты и IP только сверяются: ошибка в настройках не должна задеть работающую сеть.
+  may_change() {
+    [ "$created" = 1 ] || [ "${APPLY:-0}" = 1 ] || die "сервер $INSTANCE_NAME уже был, $1. Ничего не изменено. Согласны исправить: запустите с APPLY=1"
+  }
   have="$(ls_aws get-static-ips --query "staticIps[?name=='$STATIC_IP_NAME'].name" --output text)"
-  [ -n "$have" ] || ls_aws allocate-static-ip --static-ip-name "$STATIC_IP_NAME" >/dev/null
+  [ -n "$have" ] || { may_change "а IP $STATIC_IP_NAME нет"; ls_aws allocate-static-ip --static-ip-name "$STATIC_IP_NAME" >/dev/null; }
   att="$(ls_aws get-static-ip --static-ip-name "$STATIC_IP_NAME" --query staticIp.attachedTo --output text)"
   case "$att" in
     "$INSTANCE_NAME") ;;
-    None|"") ls_aws attach-static-ip --static-ip-name "$STATIC_IP_NAME" --instance-name "$INSTANCE_NAME" >/dev/null ;;
+    None|"") may_change "а IP $STATIC_IP_NAME к нему не привязан"
+      ls_aws attach-static-ip --static-ip-name "$STATIC_IP_NAME" --instance-name "$INSTANCE_NAME" >/dev/null ;;
     *) die "IP $STATIC_IP_NAME занят другим сервером ($att)" ;;
   esac
   ip="$(ls_aws get-static-ip --static-ip-name "$STATIC_IP_NAME" --query staticIp.ipAddress --output text)"
-  ports=()
-  for p in 22 80 443; do ports+=("fromPort=$p,toPort=$p,protocol=tcp"); done
-  ls_aws put-instance-public-ports --instance-name "$INSTANCE_NAME" --port-infos "${ports[@]}" >/dev/null
+  have="$(ls_aws get-instance-port-states --instance-name "$INSTANCE_NAME" \
+    --query "portStates[?state=='open'].[fromPort,toPort,protocol]" --output text | tr -s '\t ' ' ' | sort -n | tr '\n' ';')"
+  if [ "$have" != "22 22 tcp;80 80 tcp;443 443 tcp;" ]; then
+    may_change "а открытые порты другие ($have)"
+    ports=()
+    for p in 22 80 443; do ports+=("fromPort=$p,toPort=$p,protocol=tcp"); done
+    ls_aws put-instance-public-ports --instance-name "$INSTANCE_NAME" --port-infos "${ports[@]}" >/dev/null
+  fi
 
   if ! grep -qE "^Host $SSH_ALIAS\$" "$HOME/.ssh/config" 2>/dev/null; then
     printf '\nHost %s\n    HostName %s\n    User ubuntu\n    IdentityFile %s\n    StrictHostKeyChecking accept-new\n' \
@@ -143,30 +173,36 @@ echo '$pub' >> /home/ubuntu/.ssh/authorized_keys"
 }
 
 # ---------------------------------------------------------------- сервер
+secret_files() {
+  local f
+  for f in "$BASE_DIR/.env" "$CREDS_FILE" "$TOKENS_FILE"; do [ -e "$f" ] || (umask 077; : > "$f"); done
+}
+
 bootstrap_host() {
   [ "$(id -u)" -eq 0 ] || die "нужен sudo"
   export DEBIAN_FRONTEND=noninteractive
-  if [ ! -f /swapfile ]; then
+  if ! grep -qx /swapfile <<< "$(swapon --show=NAME --noheadings)"; then
     fallocate -l 2G /swapfile; chmod 600 /swapfile; mkswap /swapfile; swapon /swapfile
-    grep -q "/swapfile" /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
   fi
+  grep -q "^/swapfile" /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
   apt-get update -y
   apt-get install -y ca-certificates curl gnupg lsb-release unzip htop ufw rclone jq openssl python3-pil libimage-exiftool-perl
-  install -m 0755 -d /etc/apt/keyrings
-  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-  chmod a+r /etc/apt/keyrings/docker.asc
-  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
-    > /etc/apt/sources.list.d/docker.list
-  apt-get update -y
-  apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-  systemctl enable --now docker
+  # Уже стоящий Docker не обновляется: обновление перезапустило бы контейнеры работающих сайтов.
+  if ! docker compose version >/dev/null 2>&1; then
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+    chmod a+r /etc/apt/keyrings/docker.asc
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+      > /etc/apt/sources.list.d/docker.list
+    apt-get update -y
+    apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    systemctl enable --now docker
+  fi
   usermod -aG docker ubuntu
 
   install -d -o ubuntu -g ubuntu -m 755 "$BASE_DIR" "$BASE_DIR"/{db-init,nginx,nginx/conf.d,backups,generated}
   install -d -o root -g root -m 700 "$BASE_DIR/certs"
-  for f in "$BASE_DIR/.env" "$CREDS_FILE" "$TOKENS_FILE"; do
-    [ -e "$f" ] || install -o ubuntu -g ubuntu -m 600 /dev/null "$f"
-  done
+  secret_files; chown ubuntu:ubuntu "$BASE_DIR/.env" "$CREDS_FILE" "$TOKENS_FILE"
 
   ufw default deny incoming
   ufw default allow outgoing
@@ -262,7 +298,9 @@ YML
 render_nginx() {
   local s port first=" default_server" extra
   [ -z "${NGINX_HEAD:-}" ] || printf '%s\n\n' "$NGINX_HEAD"
-  [ -z "${CLOSED_SITES:-}" ] || printf 'map $request_uri $site_closed {\n    default "Closed";\n    "~^/wp-json/" off;\n}\n\n'
+  # Пароль снят только с простого пути REST. Точка или % в пути (/wp-json/../, %2e%2e) привели бы к самому сайту.
+  # shellcheck disable=SC2016
+  [ -z "${CLOSED_SITES:-}" ] || printf 'map $request_uri $site_closed {\n    default "Closed";\n    "~^/wp-json/[A-Za-z0-9_/-]*(\\?|$)" off;\n}\n\n'
   for s in "${SITES[@]}"; do
     split_site "$s"
     [ -n "$DOMAIN" ] || continue
@@ -318,7 +356,7 @@ NGX
 # Пароли создаются один раз. Уже записанные строки, в том числе чужие (ботов, Gemini), не меняются.
 ensure_env() {
   local s v
-  [ -e "$BASE_DIR/.env" ] || (umask 077; : > "$BASE_DIR/.env")
+  secret_files
   v="DB_ROOT_PASSWORD"
   grep -q "^$v=" "$BASE_DIR/.env" || echo "$v=$(openssl rand -hex 32)" >> "$BASE_DIR/.env"
   for s in "${SITES[@]}"; do
@@ -337,13 +375,16 @@ ensure_closed_login() {
 }
 
 # Работающий сервер не переписывается молча: сначала показать разницу, замена только с APPLY=1.
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"; REPLACED=()
 install_file() {
   local new="$1" dst="$2"
   if [ -e "$dst" ] && ! cmp -s "$new" "$dst" && [ "${APPLY:-0}" != 1 ]; then
     diff -u "$dst" "$new" || true
     die "$dst на сервере другой, ничего не изменено. Согласны с разницей: запустите с APPLY=1"
   fi
-  if [ -e "$dst" ] && ! cmp -s "$new" "$dst"; then cp -p "$dst" "$dst.bak-$(date -u +%Y%m%dT%H%M%SZ)"; fi
+  if [ -e "$dst" ] && ! cmp -s "$new" "$dst"; then
+    cp -p "$dst" "$dst.bak-$STAMP"; REPLACED+=("$dst")
+  fi
   cat "$new" > "$dst"
 }
 
@@ -356,13 +397,29 @@ deploy_stack() {
       sudo test -s "$BASE_DIR/certs/$DOMAIN.$e" || die "нет сертификата Cloudflare Origin CA: $BASE_DIR/certs/$DOMAIN.$e"
     done
   done
+  ensure_env
+  load_env
   tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' RETURN
   render_compose > "$tmp/compose"; render_nginx > "$tmp/nginx"
+  test_configs "$tmp"
   install_file "$tmp/compose" "$BASE_DIR/docker-compose.yml"
   install_file "$tmp/nginx" "$BASE_DIR/nginx/conf.d/sites.conf"
-  ensure_env
   ensure_closed_login
-  load_env
+  # Файл с паролями баз читает только mariadb (UID 999). Пишется заново, потому что прежний уже не наш.
+  sudo rm -f "$BASE_DIR/db-init/init.sql"
+  (umask 077; init_sql > "$BASE_DIR/db-init/init.sql"); sudo chown 999 "$BASE_DIR/db-init/init.sql"
+
+  cd "$BASE_DIR"
+  if ! start_stack; then
+    for e in ${REPLACED[@]+"${REPLACED[@]}"}; do cat "$e.bak-$STAMP" > "$e"; done
+    [ "${#REPLACED[@]}" -eq 0 ] || start_stack || true
+    die "новые настройки не заработали, прежние файлы возвращены: ${REPLACED[*]-нечего возвращать}"
+  fi
+  echo "STACK_DEPLOY_OK"
+}
+
+init_sql() {
+  local s
   for s in "${SITES[@]}"; do
     split_site "$s"
     cat <<SQL
@@ -370,20 +427,34 @@ CREATE DATABASE IF NOT EXISTS $WP CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_
 CREATE USER IF NOT EXISTS 'user_$KEY'@'%' IDENTIFIED BY '${!PASS_VAR}';
 GRANT ALL PRIVILEGES ON $WP.* TO 'user_$KEY'@'%';
 SQL
-  done > "$BASE_DIR/db-init/init.sql"
-  chmod 644 "$BASE_DIR/db-init/init.sql"   # mariadb читает файл от своего пользователя (UID 999)
+  done
+}
 
-  cd "$BASE_DIR"
-  docker_cmd compose config --quiet
-  docker_cmd compose up -d
+# Новые файлы проверяются в стороне, до замены рабочих.
+test_configs() {
+  local dir="$1" s args=()
+  docker_cmd compose --project-directory "$BASE_DIR" --env-file "$BASE_DIR/.env" -f "$dir/compose" config --quiet \
+    || die "docker-compose.yml с ошибкой, на сервере ничего не изменено"
+  mkdir "$dir/conf.d"
+  for s in "$BASE_DIR"/nginx/conf.d/*.conf; do [ ! -e "$s" ] || cp "$s" "$dir/conf.d/"; done
+  cp "$dir/nginx" "$dir/conf.d/sites.conf"; chmod -R a+rX "$dir"
+  for s in "${SITES[@]}"; do split_site "$s"; args+=(--add-host "$WP:127.0.0.1"); done
+  for s in ${NGINX_VOLUMES[@]+"${NGINX_VOLUMES[@]}"}; do args+=(-v "${s/#.\//$BASE_DIR/}"); done
+  docker_cmd run --rm --network none "${args[@]}" -v "$dir/conf.d:/etc/nginx/conf.d:ro" \
+    -v "$BASE_DIR/certs:/etc/nginx/certs:ro" "$NGINX_IMAGE" nginx -t \
+    || die "sites.conf с ошибкой, на сервере ничего не изменено"
+}
+
+# Вызывается из условия, где set -e не действует: каждый шаг проверяется сам.
+start_stack() {
+  docker_cmd compose up -d || return 1
   for _ in $(seq 1 60); do
     db_sql "SELECT 1" >/dev/null 2>&1 && break
     sleep 2
   done
-  db_sql < "$BASE_DIR/db-init/init.sql"    # новый сайт в работающей сети: init.sql сам выполняется только на пустой базе
-  docker_cmd exec "${NETWORK}_nginx" nginx -t
-  docker_cmd exec "${NETWORK}_nginx" nginx -s reload
-  echo "STACK_DEPLOY_OK"
+  # Новый сайт в работающей сети: init.sql сам выполняется только на пустой базе.
+  init_sql | db_sql || return 1
+  docker_cmd exec "${NETWORK}_nginx" nginx -t && docker_cmd exec "${NETWORK}_nginx" nginx -s reload
 }
 
 # shellcheck disable=SC2016
@@ -395,19 +466,23 @@ db_sql() {
 # wp-cli для сайта, выбранного split_site. Rank Math не загружается: на season-wp (25.12.2026) первая команда после
 # его включения обрывалась молча, похоже на переход в мастер настройки. Ставить и включать его это не мешает.
 wp_cli() {
-  docker_cmd run --rm --volumes-from "$WP" --network "container:$WP" \
+  WORDPRESS_DB_PASSWORD="${!PASS_VAR}" docker_cmd run --rm --volumes-from "$WP" --network "container:$WP" \
     -e WORDPRESS_DB_HOST=db:3306 -e WORDPRESS_DB_NAME="$WP" -e WORDPRESS_DB_USER="user_$KEY" \
-    -e WORDPRESS_DB_PASSWORD="${!PASS_VAR}" -e WORDPRESS_CONFIG_EXTRA="define('WP_REDIS_HOST', 'redis'); define('WP_REDIS_DATABASE', $REDIS_DB);" \
+    -e WORDPRESS_DB_PASSWORD -e WORDPRESS_CONFIG_EXTRA="define('WP_REDIS_HOST', 'redis'); define('WP_REDIS_DATABASE', $REDIS_DB);" \
     -e HOME=/tmp "$WP_CLI_IMAGE" wp --skip-plugins=seo-by-rank-math "$@"
 }
 
 setup_one_site() {
-  local pass have item title pid f mu_dir email login
+  local pass have item title pid f mu_dir email login fresh=0 on_site
   email="$(opt ADMIN_EMAIL "$KEY")"; email="${email:-${ADMIN_EMAIL:-}}"
   [ -n "$email" ] || die "задайте ADMIN_EMAIL_$KEY или ADMIN_EMAIL, почту администратора WordPress"
   echo "== $DOMAIN"
   for _ in $(seq 1 30); do docker_cmd exec "$WP" test -s /var/www/html/wp-config.php && break; sleep 2; done
   if ! wp_cli core is-installed 2>/dev/null; then
+    # Сбой базы выглядит так же, как «WordPress не установлен». Ставить можно только в пустую базу.
+    have="$(db_sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$WP'" | tail -n 1)" || die "база $WP не отвечает"
+    [ "$have" = 0 ] || die "в базе $WP уже есть таблицы ($have), но WordPress не отвечает: разберитесь вручную, ничего не изменено"
+    fresh=1
     pass="$(openssl rand -hex 12)"
     wp_cli core install --url="https://$DOMAIN" --title="$TITLE" --admin_user="$ADMIN_USER" \
       --admin_password="$pass" --admin_email="$email" --skip-email
@@ -418,6 +493,8 @@ setup_one_site() {
     wp_cli plugin delete hello akismet || true
     wp_cli post delete 1 2 --force || true
   fi
+
+  if is_closed "$KEY"; then wp_cli option update blog_public 0; fi
 
   # Второй администратор: SECOND_ADMIN="логин|почта|имя|адрес автора". Письмо WordPress ему не отправляет.
   if [ -n "${SECOND_ADMIN:-}" ]; then
@@ -436,11 +513,17 @@ setup_one_site() {
     [ -n "$have" ] || wp_cli term create category "$item"
   done <<< "$(opt CATEGORIES "$KEY" | tr '|' '\n')"
 
+  # На работающем сайте тема и выключенные плагины остаются как есть, включить их: APPLY=1.
   wp_cli theme is-installed "$THEME" || wp_cli theme install "$THEME" --version="$THEME_VER"
-  [ "$(wp_cli option get stylesheet)" = "$THEME" ] || wp_cli theme activate "$THEME"
+  have="$(wp_cli option get stylesheet)"
+  if [ "$have" != "$THEME" ]; then
+    if [ "$fresh" = 1 ] || [ "${APPLY:-0}" = 1 ]; then wp_cli theme activate "$THEME"; else echo "   тема $have, не меняю"; fi
+  fi
   for item in "redis-cache $REDIS_PLUGIN_VER" "seo-by-rank-math $RANKMATH_VER" "pretty-link $PRETTYLINKS_VER"; do
-    wp_cli plugin is-installed "${item% *}" || wp_cli plugin install "${item% *}" --version="${item#* }"
-    wp_cli plugin is-active "${item% *}" || wp_cli plugin activate "${item% *}"
+    if ! wp_cli plugin is-installed "${item% *}"; then wp_cli plugin install "${item% *}" --version="${item#* }" --activate
+    elif wp_cli plugin is-active "${item% *}"; then :
+    elif [ "$fresh" = 1 ] || [ "${APPLY:-0}" = 1 ]; then wp_cli plugin activate "${item% *}"
+    else echo "   плагин ${item% *} выключен, не включаю"; fi
   done
   wp_cli redis enable || true
 
@@ -448,6 +531,12 @@ setup_one_site() {
   docker_cmd exec "$WP" mkdir -p /var/www/html/wp-content/mu-plugins
   for f in $MU_PLUGINS; do
     [ -s "$mu_dir/$f" ] || die "нет плагина $mu_dir/$f (папку задаёт MU_PLUGINS_DIR)"
+    on_site="$(mktemp)"
+    if docker_cmd exec "$WP" cat "/var/www/html/wp-content/mu-plugins/$f" > "$on_site" 2>/dev/null && ! cmp -s "$on_site" "$mu_dir/$f"; then
+      [ "${APPLY:-0}" = 1 ] || { diff -u "$on_site" "$mu_dir/$f" || true; rm -f "$on_site"; die "$WP: $f на сайте другой, не заменён. Согласны с разницей: APPLY=1"; }
+      cp "$on_site" "$BASE_DIR/backups/$WP-$f.bak-$STAMP"
+    fi
+    rm -f "$on_site"
     docker_cmd exec -i "$WP" sh -c 'cat > "/var/www/html/wp-content/mu-plugins/$1"' _ "$f" < "$mu_dir/$f"
   done
   docker_cmd exec "$WP" chown -R www-data:www-data /var/www/html/wp-content/mu-plugins
@@ -491,6 +580,7 @@ lock_one_site() {
 }
 
 write_lock() {
+  [ ! -e "$BASE_DIR/versions.lock" ] || cp -p "$BASE_DIR/versions.lock" "$BASE_DIR/versions.lock.bak-$STAMP"
   { echo "=== versions.lock ($(date -u +%F)) ==="
     docker_cmd ps --format 'table {{.Names}}\t{{.Image}}'
     docker_cmd images --digests --format '{{.Repository}}:{{.Tag}} {{.Digest}}' | grep -E '^(mariadb|redis|nginx|wordpress):' | sort -u
@@ -533,6 +623,8 @@ archive() {
 echo "[$DATE] 1. Базы"
 docker exec "$DB_CONTAINER" sh -c 'exec mariadb-dump -uroot -p"$MARIADB_ROOT_PASSWORD" --all-databases --single-transaction --quick' \
   | gzip > "$TMP_DIR/all_databases.sql.gz"
+# Последняя строка есть только у выгрузки, которая дошла до конца.
+grep -q 'Dump completed' <<< "$(gzip -dc "$TMP_DIR/all_databases.sql.gz" | tail -n 1)" || MISSING+=("базы (выгрузка не дошла до конца)")
 echo "[$DATE] 2. Файлы сайтов"
 RUNNING="$(docker ps --format '{{.Names}}')"
 for c in $ALL_SITES; do
@@ -559,15 +651,20 @@ BODY
 }
 
 install_backup() {
-  local tmp cron
+  local tmp cron all old line
   grep -qx "$RCLONE_REMOTE:" <<< "$(rclone --config "$RCLONE_CONF" listremotes)" || die "в rclone нет хранилища $RCLONE_REMOTE"
   tmp="$(mktemp)"
   render_backup > "$tmp"
   install_file "$tmp" "$BACKUP_SCRIPT"
   rm -f "$tmp"; chmod +x "$BACKUP_SCRIPT"
-  cron="$(sudo crontab -l 2>/dev/null | grep -v '05-backup-to-cloud.sh' || true)"
-  { [ -z "$cron" ] || printf '%s\n' "$cron"
-    echo "0 3 * * * $BACKUP_SCRIPT >> /var/log/$NETWORK-backup.log 2>&1"; } | sudo crontab -
+  line="0 3 * * * $BACKUP_SCRIPT >> /var/log/$NETWORK-backup.log 2>&1"
+  all="$(sudo crontab -l 2>/dev/null || true)"
+  old="$(grep '05-backup-to-cloud.sh' <<< "$all" || true)"
+  if [ "$old" != "$line" ]; then
+    [ -z "$old" ] || [ "${APPLY:-0}" = 1 ] || die "в cron уже есть другая строка копий, не заменена: $old. Согласны заменить: APPLY=1"
+    cron="$(grep -v '05-backup-to-cloud.sh' <<< "$all" || true)"
+    { [ -z "$cron" ] || printf '%s\n' "$cron"; echo "$line"; } | sudo crontab -
+  fi
   echo "BACKUP_CRON_OK"
 }
 
@@ -579,7 +676,14 @@ check_sites() {
     code="$(curl -s -o /dev/null -m 20 -w '%{http_code}' "https://$DOMAIN/" || true)"
     case "$code" in
       200) if is_closed "$KEY"; then echo "[ОШИБКА] $DOMAIN открыт, а должен быть закрыт"; bad=1; else echo "[OK] $DOMAIN: 200"; fi ;;
-      401) if is_closed "$KEY"; then echo "[OK] $DOMAIN: 401, закрыт до открытия"; continue; fi
+      401) if is_closed "$KEY"; then
+             echo "[OK] $DOMAIN: 401, закрыт до открытия"
+             for url in /wp-json/../ /wp-json/%2e%2e/wp-login.php /wp-json/..%2fwp-login.php /wp-login.php; do
+               code="$(curl -s -o /dev/null -m 20 --path-as-is -w '%{http_code}' "https://$DOMAIN$url" || true)"
+               case "$code" in 401|400|403) ;; *) echo "[ОШИБКА] $DOMAIN$url: $code, пароль обходится"; bad=1 ;; esac
+             done
+             continue
+           fi
            echo "[ОШИБКА] $DOMAIN закрыт паролем"; bad=1 ;;
       000) echo "[ОШИБКА] $DOMAIN не отвечает: нет записи DNS в Cloudflare"; bad=1 ;;
       521|522) echo "[ОШИБКА] $DOMAIN: $code, Cloudflare не достучался до порта 443 сервера"; bad=1 ;;
@@ -604,7 +708,11 @@ case "$MODE" in
   write-lock)     on_server; write_lock ;;
   install-backup) on_server; install_backup ;;
   backup-now)     on_server; sudo bash "$BACKUP_SCRIPT" ;;
-  all)            on_server; bootstrap_host; deploy_stack; each_site setup_one_site; each_site author_one_site; write_lock ;;
+  all)            on_server; bootstrap_host
+                  # Дальше от ubuntu, как в обычной работе: иначе файлы достанутся root и deploy-stack потом не запишет.
+                  for m in deploy-stack setup-sites update-author write-lock; do
+                    sudo -u ubuntu -H APPLY="${APPLY:-0}" MU_PLUGINS_DIR="${MU_PLUGINS_DIR:-$SELF_DIR/mu-plugins}" bash "$SELF_DIR/$(basename "$0")" "$CONF" "$m"
+                  done ;;
   render)         out="${3:?СТОП: укажите папку}"; mkdir -p "$out"
                   render_compose > "$out/docker-compose.yml"; render_nginx > "$out/sites.conf"; render_backup > "$out/05-backup-to-cloud.sh" ;;
   check)          check_sites ;;
