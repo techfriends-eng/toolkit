@@ -49,6 +49,9 @@ BLOG_PUBLIC="${BLOG_PUBLIC:-0}"   # 0: закрыто от поиска
 # shellcheck source=/dev/null
 . "$CONF"
 
+# Общая папка копий у двух сетей кончилась бы удалением чужих архивов.
+[ "${RCLONE_DIR##*/}" = "${BASE_DIR##*/}" ] || die "RCLONE_DIR должна кончаться на ${BASE_DIR##*/}"
+
 CREDS_FILE="$BASE_DIR/wp-credentials.txt"
 TOKENS_FILE="$BASE_DIR/wp-api-tokens.txt"
 BACKUP_SCRIPT="$BASE_DIR/05-backup-to-cloud.sh"
@@ -84,7 +87,7 @@ on_server() {
 load_env() {
   local line v
   while IFS= read -r line || [ -n "$line" ]; do
-    [[ "$line" =~ ^DB_[A-Z0-9_]+= ]] || continue
+    [[ "$line" =~ ^DB_(ROOT_PASSWORD|PASS_[A-Z0-9_]+)= ]] || continue
     v="${line#*=}"; v="${v%$'\r'}"
     case "$v" in \"*\"|\'*\') v="${v:1:${#v}-2}" ;; esac
     printf -v "${line%%=*}" '%s' "$v"
@@ -138,7 +141,7 @@ echo '$pub' >> /home/ubuntu/.ssh/authorized_keys"
     [ "$state" = running ] && break
     sleep 5
   done
-  [ "$state" = running ] || die "сервер не запустился за 5 минут, повторите ту же команду"
+  [ "$state" = running ] || die "сервер не запустился за 5 минут, повторите ту же команду с APPLY=1"
 
   echo "4. Постоянный IP и порты"
   # У сервера, который уже был, порты и IP только сверяются: ошибка в настройках не должна задеть работающую сеть.
@@ -156,9 +159,9 @@ echo '$pub' >> /home/ubuntu/.ssh/authorized_keys"
   esac
   ip="$(ls_aws get-static-ip --static-ip-name "$STATIC_IP_NAME" --query staticIp.ipAddress --output text)"
   have="$(ls_aws get-instance-port-states --instance-name "$INSTANCE_NAME" \
-    --query "portStates[?state=='open'].[fromPort,toPort,protocol]" --output text | tr -s '\t ' ' ' | sort -n | tr '\n' ';')"
-  if [ "$have" != "22 22 tcp;80 80 tcp;443 443 tcp;" ]; then
-    may_change "а открытые порты другие ($have)"
+    --query "portStates[?state=='open'].[fromPort,toPort,protocol,join(',',cidrs)]" --output text | tr -s '\t ' ' ' | sort -n | tr '\n' ';')"
+  if [ "$have" != "22 22 tcp 0.0.0.0/0;80 80 tcp 0.0.0.0/0;443 443 tcp 0.0.0.0/0;" ]; then
+    may_change "а порты другие: $have нужно 22, 80, 443 для всех адресов"
     ports=()
     for p in 22 80 443; do ports+=("fromPort=$p,toPort=$p,protocol=tcp"); done
     ls_aws put-instance-public-ports --instance-name "$INSTANCE_NAME" --port-infos "${ports[@]}" >/dev/null
@@ -473,7 +476,7 @@ wp_cli() {
 }
 
 setup_one_site() {
-  local pass have item title pid f mu_dir email login fresh=0 on_site
+  local pass have item title pid f mu_dir email login fresh on_site
   email="$(opt ADMIN_EMAIL "$KEY")"; email="${email:-${ADMIN_EMAIL:-}}"
   [ -n "$email" ] || die "задайте ADMIN_EMAIL_$KEY или ADMIN_EMAIL, почту администратора WordPress"
   echo "== $DOMAIN"
@@ -482,18 +485,22 @@ setup_one_site() {
     # Сбой базы выглядит так же, как «WordPress не установлен». Ставить можно только в пустую базу.
     have="$(db_sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$WP'" | tail -n 1)" || die "база $WP не отвечает"
     [ "$have" = 0 ] || die "в базе $WP уже есть таблицы ($have), но WordPress не отвечает: разберитесь вручную, ничего не изменено"
-    fresh=1
     pass="$(openssl rand -hex 12)"
     wp_cli core install --url="https://$DOMAIN" --title="$TITLE" --admin_user="$ADMIN_USER" \
       --admin_password="$pass" --admin_email="$email" --skip-email
     echo "$WP | https://$DOMAIN/wp-admin/ | user: $ADMIN_USER | pass: $pass" >> "$CREDS_FILE"
+    wp_cli option add lightsail_wp_setup pending
+  fi
+  # Отметка стоит, пока первая настройка не дошла до конца: повтор после обрыва её продолжает.
+  # Без отметки сайт считается работающим, его тема и выключенные плагины не меняются никогда.
+  fresh="$(wp_cli option get lightsail_wp_setup 2>/dev/null || true)"
+  if [ "$fresh" = pending ]; then
     wp_cli option update blog_public "$BLOG_PUBLIC"
     [ "$LOCALE" = en_US ] || wp_cli language core install "$LOCALE" --activate
     wp_cli rewrite structure '/%postname%/' --hard
     wp_cli plugin delete hello akismet || true
     wp_cli post delete 1 2 --force || true
   fi
-
   if is_closed "$KEY"; then wp_cli option update blog_public 0; fi
 
   # Второй администратор: SECOND_ADMIN="логин|почта|имя|адрес автора". Письмо WordPress ему не отправляет.
@@ -513,16 +520,15 @@ setup_one_site() {
     [ -n "$have" ] || wp_cli term create category "$item"
   done <<< "$(opt CATEGORIES "$KEY" | tr '|' '\n')"
 
-  # На работающем сайте тема и выключенные плагины остаются как есть, включить их: APPLY=1.
   wp_cli theme is-installed "$THEME" || wp_cli theme install "$THEME" --version="$THEME_VER"
   have="$(wp_cli option get stylesheet)"
   if [ "$have" != "$THEME" ]; then
-    if [ "$fresh" = 1 ] || [ "${APPLY:-0}" = 1 ]; then wp_cli theme activate "$THEME"; else echo "   тема $have, не меняю"; fi
+    if [ "$fresh" = pending ]; then wp_cli theme activate "$THEME"; else echo "   тема $have, не меняю"; fi
   fi
   for item in "redis-cache $REDIS_PLUGIN_VER" "seo-by-rank-math $RANKMATH_VER" "pretty-link $PRETTYLINKS_VER"; do
     if ! wp_cli plugin is-installed "${item% *}"; then wp_cli plugin install "${item% *}" --version="${item#* }" --activate
     elif wp_cli plugin is-active "${item% *}"; then :
-    elif [ "$fresh" = 1 ] || [ "${APPLY:-0}" = 1 ]; then wp_cli plugin activate "${item% *}"
+    elif [ "$fresh" = pending ]; then wp_cli plugin activate "${item% *}"
     else echo "   плагин ${item% *} выключен, не включаю"; fi
   done
   wp_cli redis enable || true
@@ -555,12 +561,13 @@ setup_one_site() {
     pass="$(wp_cli user application-password create "$ADMIN_USER" claude-pipeline --porcelain)"
     echo "$WP | https://$DOMAIN/wp-json/wp/v2 | user: $ADMIN_USER | app_pass: $pass" >> "$TOKENS_FILE"
   fi
+  [ "$fresh" != pending ] || wp_cli option delete lightsail_wp_setup
   wp_cli cache flush || true
 }
 
 each_site() {
   local i=0 s
-  load_env
+  secret_files; load_env
   for s in "${SITES[@]}"; do
     split_site "$s"; REDIS_DB=$i; i=$((i + 1))
     [ -z "$DOMAIN" ] || "$1" < /dev/null
@@ -625,6 +632,8 @@ docker exec "$DB_CONTAINER" sh -c 'exec mariadb-dump -uroot -p"$MARIADB_ROOT_PAS
   | gzip > "$TMP_DIR/all_databases.sql.gz"
 # Последняя строка есть только у выгрузки, которая дошла до конца.
 grep -q 'Dump completed' <<< "$(gzip -dc "$TMP_DIR/all_databases.sql.gz" | tail -n 1)" || MISSING+=("базы (выгрузка не дошла до конца)")
+TABLES="$(gzip -dc "$TMP_DIR/all_databases.sql.gz" | awk '/^-- Current Database: /{db=$4} /^CREATE TABLE/{print db}' | sort -u)"
+for c in $REQUIRED_SITES; do grep -qxF "\`$c\`" <<< "$TABLES" || MISSING+=("база $c (нет таблиц)"); done
 echo "[$DATE] 2. Файлы сайтов"
 RUNNING="$(docker ps --format '{{.Names}}')"
 for c in $ALL_SITES; do
@@ -711,7 +720,7 @@ case "$MODE" in
   all)            on_server; bootstrap_host
                   # Дальше от ubuntu, как в обычной работе: иначе файлы достанутся root и deploy-stack потом не запишет.
                   for m in deploy-stack setup-sites update-author write-lock; do
-                    sudo -u ubuntu -H APPLY="${APPLY:-0}" MU_PLUGINS_DIR="${MU_PLUGINS_DIR:-$SELF_DIR/mu-plugins}" bash "$SELF_DIR/$(basename "$0")" "$CONF" "$m"
+                    sudo -u ubuntu -H APPLY="${APPLY:-0}" BLOG_PUBLIC="$BLOG_PUBLIC" MU_PLUGINS_DIR="${MU_PLUGINS_DIR:-$SELF_DIR/mu-plugins}" bash "$SELF_DIR/$(basename "$0")" "$CONF" "$m"
                   done ;;
   render)         out="${3:?СТОП: укажите папку}"; mkdir -p "$out"
                   render_compose > "$out/docker-compose.yml"; render_nginx > "$out/sites.conf"; render_backup > "$out/05-backup-to-cloud.sh" ;;

@@ -12,7 +12,7 @@ KEY_PAIR_NAME=demo-key
 SSH_KEY_PATH="\$HOME/.ssh/demo"
 SSH_ALIAS=demo-wp
 BASE_DIR=$T/demo-network
-RCLONE_DIR=backups/demo
+RCLONE_DIR=backups/demo-network
 BACKUP_FILES=()
 BACKUP_FILES_OPTIONAL=()
 SITES=("one|one.example|One|en_US" "reserve||Reserve|es_MX")
@@ -39,6 +39,8 @@ for u in / /wp-login.php '/wp-json/../' '/wp-json/%2e%2e/wp-login.php' '/wp-json
 done
 sed 's/one|one.example/One;x|one.example/' "$T/demo.conf" > "$T/bad.conf"
 if bash "$HERE/lightsail-wp.sh" "$T/bad.conf" render "$T/bad" >/dev/null 2>&1; then fail "неверный ключ сайта принят"; fi
+sed 's#^RCLONE_DIR=.*#RCLONE_DIR=backups/other-network#' "$T/demo.conf" > "$T/bad.conf"
+if bash "$HERE/lightsail-wp.sh" "$T/bad.conf" render "$T/bad" >/dev/null 2>&1; then fail "чужая папка копий принята"; fi
 bash -n "$T/out/05-backup-to-cloud.sh"
 grep -q '^REQUIRED_SITES=" wp_one "$' "$T/out/05-backup-to-cloud.sh" || fail "обязательные сайты в копии"
 
@@ -53,8 +55,8 @@ case "\$*" in
   *import-key-pair*) echo demo-key > \$S/key ;;
   *get-instances*) cat \$S/inst 2>/dev/null ;;
   *create-instances*) echo small_3_0 > \$S/inst ;;
-  *get-instance-port-states*) cat \$S/ports 2>/dev/null || printf '22\t22\ttcp\n80\t80\ttcp\n' ;;
-  *put-instance-public-ports*) printf '443\t443\ttcp\n22\t22\ttcp\n80\t80\ttcp\n' > \$S/ports ;;
+  *get-instance-port-states*) cat \$S/ports 2>/dev/null || printf '22\t22\ttcp\t0.0.0.0/0\n80\t80\ttcp\t0.0.0.0/0\n' ;;
+  *put-instance-public-ports*) printf '443\t443\ttcp\t0.0.0.0/0\n22\t22\ttcp\t0.0.0.0/0\n80\t80\ttcp\t0.0.0.0/0\n' > \$S/ports ;;
   *get-instance-state*) echo running ;;
   *get-static-ips*) cat \$S/ip 2>/dev/null ;;
   *allocate-static-ip*) echo demo-ip > \$S/ip ;;
@@ -75,9 +77,11 @@ if grep -q create-instances "$T/log"; then fail "сервер создан пр�
 run provision >/dev/null; run provision >/dev/null
 [ "$(grep -c create-instances "$T/log")" = 1 ] || fail "повторный запуск создал второй сервер"
 [ "$(grep -c put-instance-public-ports "$T/log")" = 1 ] || fail "повторный запуск переписал порты"
-printf '22\t22\ttcp\n8443\t8443\ttcp\n' > "$T/s/ports"
+printf '22\t22\ttcp\t0.0.0.0/0\n8443\t8443\ttcp\t0.0.0.0/0\n' > "$T/s/ports"
 if run provision >/dev/null 2>&1; then fail "чужие порты должны остановить"; fi
 [ "$(grep -c put-instance-public-ports "$T/log")" = 1 ] || fail "порты работающего сервера заменены без APPLY=1"
+printf '22\t22\ttcp\t198.51.100.1/32\n80\t80\ttcp\t0.0.0.0/0\n443\t443\ttcp\t0.0.0.0/0\n' > "$T/s/ports"
+if run provision >/dev/null 2>&1; then fail "ssh, закрытый для чужих адресов, должен остановить"; fi
 APPLY=1 run provision >/dev/null
 [ "$(grep -c put-instance-public-ports "$T/log")" = 2 ] || fail "APPLY=1 не исправил порты"
 rm "$HOME/.ssh/demo"
