@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC1090,SC1091,SC2154  # настройки сети и /etc/os-release подключаются на ходу
+# shellcheck disable=SC1090,SC1091,SC2016,SC2154  # настройки сети и /etc/os-release подключаются на ходу
 # Единый скрипт серверов WordPress на AWS Lightsail. Основа: lightsail-oregon-wp-deploy.sh v2.0 (Gemini),
 # выровнен по работающему серверу Pet (25.12.2026). Всё, чем сети различаются, лежит в networks/<сеть>.conf.
 #
@@ -24,7 +24,7 @@ export AWS_PAGER=""
 
 die() { echo "СТОП: $*" >&2; exit 1; }
 CONF="${1:-}"; MODE="${2:-}"
-[ -f "$CONF" ] && [ -n "$MODE" ] || die "запуск: $0 <networks/сеть.conf> <режим>"
+if [ ! -f "$CONF" ] || [ -z "$MODE" ]; then die "запуск: $0 <networks/сеть.conf> <режим>"; fi
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # --- Общее для всех серверов. Меняется здесь, один раз для всех сетей. ---
