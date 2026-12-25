@@ -392,12 +392,13 @@ db_sql() {
   else docker_cmd exec -i "$DB_CONTAINER" sh -c 'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'; fi
 }
 
-# wp-cli для сайта, выбранного split_site
+# wp-cli для сайта, выбранного split_site. Rank Math не загружается: на season-wp (25.12.2026) первая команда после
+# его включения обрывалась молча, похоже на переход в мастер настройки. Ставить и включать его это не мешает.
 wp_cli() {
   docker_cmd run --rm --volumes-from "$WP" --network "container:$WP" \
     -e WORDPRESS_DB_HOST=db:3306 -e WORDPRESS_DB_NAME="$WP" -e WORDPRESS_DB_USER="user_$KEY" \
     -e WORDPRESS_DB_PASSWORD="${!PASS_VAR}" -e WORDPRESS_CONFIG_EXTRA="define('WP_REDIS_HOST', 'redis'); define('WP_REDIS_DATABASE', $REDIS_DB);" \
-    -e HOME=/tmp "$WP_CLI_IMAGE" wp "$@"
+    -e HOME=/tmp "$WP_CLI_IMAGE" wp --skip-plugins=seo-by-rank-math "$@"
 }
 
 setup_one_site() {
