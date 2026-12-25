@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2034,SC2053  # переменные читает подключаемая проверка, ожидание задаётся шаблоном
 # Проверка ночной копии на поддельных sudo и ssh. Сети не нужно.
 set -uo pipefail
-# shellcheck disable=SC2034,SC2053  # переменные читает подключаемая проверка, ожидание задаётся шаблоном
 HERE="$(cd "$(dirname "$0")" && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
