@@ -661,7 +661,8 @@ BODY
 
 install_backup() {
   local tmp cron all old line
-  grep -qx "$RCLONE_REMOTE:" <<< "$(rclone --config "$RCLONE_CONF" listremotes)" || die "в rclone нет хранилища $RCLONE_REMOTE"
+  # От root: ночная копия, обновив токен Google, оставляет файл настроек за root.
+  grep -qx "$RCLONE_REMOTE:" <<< "$(sudo rclone --config "$RCLONE_CONF" listremotes)" || die "в rclone нет хранилища $RCLONE_REMOTE"
   tmp="$(mktemp)"
   render_backup > "$tmp"
   install_file "$tmp" "$BACKUP_SCRIPT"

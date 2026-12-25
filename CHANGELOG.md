@@ -6,6 +6,7 @@
 
 ### Добавлено
 - `ops/lightsail-wp`: один скрипт сервера WordPress на Lightsail для всех сетей, отличия в файле настроек сети.
+- `ops/lightsail-wp/checks.d/wp-backup.sh`: тревога, если ночной копии сервера WordPress нет или она неполная.
 
 ### Исправлено
 - `telegram`: `closeCard` считает предел 4096 в символах Unicode, как Telegram: карточка с эмодзи не режется зря. Длинная
