@@ -117,5 +117,72 @@ EXTRA=(A=1)
 run --aply >/dev/null; rc=$?
 [ "$rc" = 2 ] && ok "опечатка в аргументе — отказ" || bad "опечатка" "$rc"
 
+fresh
+EXTRA=(DISKCLEAN_SNAP=0)
+run --apply >/dev/null
+! grep -q '^snap' "$calls" && ok "snap выключен — не трогать" || bad "snap выключен" "$(cat "$calls")"
+
+# Клоны после ревью: git настоящий, gh, stat и /proc — заглушки.
+# shellcheck disable=SC2016
+{
+  stub gh 'case "$*" in
+    "api rate_limit"*) exit "${GH_RC:-0}" ;;
+    *) p=${2#repos/}; echo "gh ${p%/commits/*}" >>"$CALLS"; s=${2##*/}; grep -qx "$s" "$GH_SHAS" && echo "$s" ;;
+  esac'
+  stub stat 'echo "${OWNER:-dev}"'
+}
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+old() { find "$1" -exec touch -h -d '10 days ago' {} +; }
+# clones_fresh: клон demo-pr1, все коммиты которого есть «на GitHub».
+clones_fresh() {
+  fresh
+  root=$case_dir/clones c=$root/demo-pr1
+  mkdir -p "$root" "$case_dir/proc/1"
+  ln -s / "$case_dir/proc/1/cwd"
+  git init -q -b main "$c"
+  printf 'node_modules/\ndist/\n.env\n' >"$c/.gitignore"
+  git -C "$c" add . && git -C "$c" commit -qm one
+  git -C "$c" remote add origin https://github.com/acme/demo.git
+  git -C "$c" rev-parse HEAD >"$case_dir/shas"
+  EXTRA=("DISKCLEAN_CLONES=$root/*-pr[0-9]* $root/queue-*" "DISKCLEAN_PROC=$case_dir/proc" "GH_SHAS=$case_dir/shas")
+}
+gone() { [ "$rc" = 0 ] && [ ! -e "$c" ] && ok "клон: $1 — удалён" || bad "клон: $1" "$rc $(grep clones <<<"$out")"; }
+kept() { [ -e "$c/.git" ] && grep -q "$2" <<<"$out" && ok "клон: $1 — остаётся" || bad "клон: $1" "$rc $(grep clones <<<"$out")"; }
+go() { old "$c"; out=$(run "${1:---apply}"); rc=$?; }
+
+clones_fresh; go; gone "всё на GitHub"
+grep -q "HEAD $(cat "$case_dir/shas")" <<<"$out" && ok "клон: SHA для возврата в журнале" || bad "SHA в журнале" "$out"
+clones_fresh; old "$c"; out=$(run); rc=$?
+kept "без --apply" "удаляется"
+clones_fresh; mkdir -p "$c/node_modules/x" "$c/dist" "$c/a/__pycache__"; touch "$c/a/m.py"; git -C "$c" add a/m.py; git -C "$c" commit -qm a
+git -C "$c" rev-parse HEAD >>"$case_dir/shas"; touch "$c/node_modules/x/f" "$c/dist/f" "$c/a/__pycache__/f"
+go; gone "только пакеты, сборка и кэш"
+clones_fresh; git -C "$c" remote set-url origin /tmp/x.bundle; EXTRA+=(DISKCLEAN_CLONE_ORG=acme); go; gone "origin — бандл, организация задана"
+grep -qx 'gh acme/demo' "$calls" && ok "клон: репозиторий из имени каталога" || bad "репозиторий из имени" "$(cat "$calls")"
+
+clones_fresh; git -C "$c" remote set-url origin /tmp/x.bundle; go; kept "origin — бандл, организации нет" "неизвестно"
+clones_fresh; out=$(run --apply); rc=$?; kept "свежий" "менялся"
+clones_fresh; echo x >"$c/report.md"; go; kept "неотслеживаемый файл" "свои файлы"
+clones_fresh; echo x >"$c/.env"; go; kept "игнорируемый .env" "свои файлы"
+clones_fresh; echo x >>"$c/.gitignore"; go; kept "правка" "свои файлы"
+clones_fresh; echo x >>"$c/.gitignore"; git -C "$c" stash -q; go; kept "stash" "stash"
+clones_fresh; git -C "$c" commit -q --allow-empty -m two; go; kept "коммита нет на GitHub" "не найден"
+clones_fresh; git -C "$c" commit -q --allow-empty -m two; git -C "$c" reset -q --hard HEAD~1; go; kept "брошенный коммит только в reflog" "не найден"
+clones_fresh; git -C "$c" branch side; git -C "$c" worktree add -q "$root/wt" side; go; kept "есть worktree" "worktree"
+clones_fresh; git clone -q --shared "$c" "$root/user"; go; kept "объекты нужны другому клону" "использует"
+clones_fresh; mkdir -p "$case_dir/proc/7/fd"; ln -s "$c/src/f" "$case_dir/proc/7/fd/3"; go; kept "открыт файл" "занят"
+clones_fresh; EXTRA+=("PS_OUT=agent-run -C $c review codex"); go; kept "путь в команде" "занят"
+clones_fresh; EXTRA+=("PS_OUT=agent-run -C ${c}2 review codex"); go; gone "в команде похожий путь"
+clones_fresh; EXTRA+=(PS_RC=1); go; kept "ps не ответил" "занят"
+clones_fresh; EXTRA+=("DISKCLEAN_PROC=$case_dir/none"); go; kept "/proc не прочитан" "занят"
+clones_fresh; EXTRA+=(OWNER=root); go; kept "владелец root" "владелец"
+clones_fresh; mv "$c" "$root/queue-demo"; c=$root/queue-demo; go; kept "клон очереди" "клонов по маскам нет"
+clones_fresh; mv "$c" "$case_dir/real"; ln -s "$case_dir/real" "$c"; out=$(run --apply); rc=$?; kept "ссылка вместо каталога" "клонов по маскам нет"
+clones_fresh; EXTRA+=(GH_RC=1); go
+[ "$rc" = 1 ] && [ -e "$c" ] && ok "gh не работает — код 1, клоны целы" || bad "gh не работает" "$rc $out"
+clones_fresh; EXTRA+=(DISKCLEAN_CLONES=); go; kept "маски не заданы" "clones *выключено"
+clones_fresh; EXTRA+=(DISKCLEAN_CLONE_DAYS=0); go
+[ "$rc" = 2 ] && [ -e "$c" ] && ok "0 суток — отказ" || bad "0 суток" "$rc"
+
 [ "$fails" = 0 ] || { echo "провалов: $fails"; exit 1; }
 echo "все тесты прошли"

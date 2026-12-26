@@ -3,13 +3,22 @@
 #   sudo disk-clean.sh           показать, что и сколько будет удалено; ничего не меняет
 #   sudo disk-clean.sh --apply   удалить
 # Что чистится: журнал systemd сверх предела, пакеты apt, кэш npm сверх предела, отключённые версии snap.
-# Чего здесь нет намеренно: /tmp (его чистит systemd-tmpfiles), клоны, рабочие каталоги, запуски агентов, бэкапы.
+# По отдельной настройке (по умолчанию выключено) — клоны, оставшиеся после ревью: см. DISKCLEAN_CLONES.
+# Чего здесь нет намеренно: /tmp (его чистит systemd-tmpfiles), рабочие каталоги, запуски агентов, бэкапы.
 #
 # Настройки (/etc/disk-clean.env, файл необязателен; переменная, заданная при запуске, сильнее):
 #   DISKCLEAN_JOURNAL_MB   предел журнала, МБ, по умолчанию 100; 0 — не трогать
 #   DISKCLEAN_NPM_MB       кэш npm больше этого очищается целиком, МБ, по умолчанию 150
 #                          пропущен (npm занят или не найден), а кэш втрое больше предела — это отказ с тревогой
 #   DISKCLEAN_NPM_USERS    чьи кэши npm смотреть, через пробел, по умолчанию «ubuntu root»
+#   DISKCLEAN_SNAP         1 — удалять отключённые версии snap (по умолчанию), 0 — не трогать: это копия для отката
+#   DISKCLEAN_CLONES       маски каталогов с клонами через пробел, пусто — выключено, например
+#                          "/srv/agent-review/*-pr[0-9]* /home/ubuntu/work/*-pr[0-9]*"
+#   DISKCLEAN_CLONE_DAYS   клон, где за столько суток менялся хоть один файл, остаётся, по умолчанию 3
+#   DISKCLEAN_CLONE_ORG    организация GitHub для клонов, у которых origin не GitHub (бандл, путь)
+#   DISKCLEAN_GH_USER      от чьего имени вызывать gh, по умолчанию ubuntu
+# Клон удаляется, только если его никто не держит, в нём нет своих файлов, правок и stash, а каждый коммит из веток,
+# тегов и reflog есть на GitHub. Не удалось проверить — остаётся. Каталоги queue-* (клоны очереди) остаются всегда.
 # Выход: 0 — всё прошло или пропущено с причиной, 1 — шаг не удался (остальные выполняются), 2 — неверный вызов.
 set -uo pipefail
 
@@ -41,9 +50,17 @@ NPM_MB=${DISKCLEAN_NPM_MB:-150}
 NPM_USERS=${DISKCLEAN_NPM_USERS:-ubuntu root}
 APT_DIR=${DISKCLEAN_APT_DIR:-/var/cache/apt}
 ROOT_MOUNT=${DISKCLEAN_MOUNT:-/}
+SNAP=${DISKCLEAN_SNAP:-1}
+CLONES=${DISKCLEAN_CLONES:-}
+CLONE_DAYS=${DISKCLEAN_CLONE_DAYS:-3}
+CLONE_ORG=${DISKCLEAN_CLONE_ORG:-}
+GH_USER=${DISKCLEAN_GH_USER:-ubuntu}
+PROC=${DISKCLEAN_PROC:-/proc}
 for v in "$JOURNAL_MB" "$NPM_MB"; do
   [[ $v =~ ^[0-9]+$ ]] || { echo "disk-clean: предел «$v» не целое число МБ" >&2; exit 2; }
 done
+[[ $CLONE_DAYS =~ ^[1-9][0-9]*$ ]] || { echo "disk-clean: DISKCLEAN_CLONE_DAYS «$CLONE_DAYS» не число суток от 1" >&2; exit 2; }
+[[ $SNAP =~ ^[01]$ ]] || { echo "disk-clean: DISKCLEAN_SNAP «$SNAP», а нужно 0 или 1" >&2; exit 2; }
 
 rc=0
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -122,6 +139,7 @@ clean_npm() {
 
 clean_snap() {
   local list name rev found=0
+  [ "$SNAP" = 1 ] || { say snap "выключено"; return; }
   have snap || { say snap "нет snap, пропуск"; return; }
   list=$(LC_ALL=C snap list --all 2>/dev/null) || { fail snap "snap list"; return; }
   # Прежняя версия — отключённая рядом с действующей. Без действующей отключён весь snap: его удаление снесло бы целиком.
@@ -137,12 +155,102 @@ clean_snap() {
   [ "$found" = 1 ] || say snap "отключённых версий нет"
 }
 
+# as_user <пользователь> <команда…>: root не должен исполнять то, что записано в чужом .git/config.
+as_user() {
+  local u=$1 home
+  shift
+  home=$(getent passwd "$u" | cut -d: -f6)
+  [ -n "$home" ] || return 1
+  runuser -u "$u" -- env HOME="$home" GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 "$@" </dev/null
+}
+
+# Держит ли кто-то каталог: cwd, открытые файлы или путь в команде. Не узнали — считаем, что держит.
+clone_busy() {
+  local d=$1 links args
+  # Процессы завершаются во время обхода, поэтому код find не важен; пустой список значит, что /proc не прочитан.
+  links=$(find "$PROC" -mindepth 2 -maxdepth 3 \( -path "$PROC/[0-9]*/cwd" -o -path "$PROC/[0-9]*/fd/*" \) -printf '%l\n' 2>/dev/null)
+  [ -n "$links" ] || return 0
+  args=$(ps -eo args=) || return 0
+  D=$d awk 'BEGIN { d = ENVIRON["D"] } $0 == d || index($0, d "/") == 1 { f = 1 } END { exit !f }' <<<"$links" && return 0
+  D=$d awk 'BEGIN { d = ENVIRON["D"] }
+    { s = $0; while (i = index(s, d)) { s = substr(s, i + length(d)); if (s !~ /^[A-Za-z0-9._-]/) f = 1 } }
+    END { exit !f }' <<<"$args"
+}
+
+# clone_keep <каталог> <владелец>: печатает причину оставить клон; пусто — всё проверено, можно удалять.
+clone_keep() {
+  local d=$1 u=$2 out shas sha url repo alt
+  local -a git=(as_user "$u" git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$d")
+  out=$(find "$d" -mtime "-$CLONE_DAYS" -print -quit 2>/dev/null) || { echo "дата файлов не проверена"; return; }
+  [ -z "$out" ] || { echo "менялся за последние $CLONE_DAYS сут."; return; }
+  ! clone_busy "$d" || { echo "занят процессом"; return; }
+
+  out=$("${git[@]}" worktree list --porcelain 2>/dev/null) || { echo "git не прочитал клон"; return; }
+  [ "$(grep -c '^worktree ' <<<"$out")" = 1 ] || { echo "есть связанные worktree"; return; }
+  for alt in "$(dirname "$d")"/*/.git/objects/info/alternates; do
+    [ -e "$alt" ] || continue
+    ! grep -qF -- "$d/" "$alt" || { echo "его объекты использует ${alt%/.git/*}"; return; }
+  done
+
+  out=$("${git[@]}" stash list 2>/dev/null) || { echo "stash не проверен"; return; }
+  [ -z "$out" ] || { echo "есть stash"; return; }
+  out=$("${git[@]}" status --porcelain --ignored --untracked-files=normal 2>/dev/null) || { echo "git status не прошёл"; return; }
+  # Восстановимое: пакеты и кэши; сборка — только если проект сам её игнорирует. Остальное может быть отчётом или .env.
+  out=$(grep -vE '^(\?\?|!!) ([^"]*/)?(node_modules|__pycache__|\.pytest_cache|\.ruff_cache)/?$|^!! ([^"]*/)?(dist|coverage)/$' <<<"$out")
+  [ -z "$out" ] || { echo "есть свои файлы или правки ($(grep -c . <<<"$out"))"; return; }
+
+  url=$("${git[@]}" config --get remote.origin.url 2>/dev/null)
+  if [[ $url =~ ^(https://([^/@]*@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
+    repo=${BASH_REMATCH[3]%.git}
+  else
+    out=$(basename "$d")
+    [ -n "$CLONE_ORG" ] && [[ $out =~ ^(.+)-pr[0-9] ]] || { echo "неизвестно, какой это репозиторий GitHub"; return; }
+    repo=$CLONE_ORG/${BASH_REMATCH[1]}
+  fi
+  # --reflog: коммиты, сделанные здесь и потом брошенные; --branches --tags HEAD: всё, что видно сейчас.
+  shas=$("${git[@]}" rev-list --no-walk --branches --tags --reflog HEAD 2>/dev/null) || { echo "коммиты не прочитаны"; return; }
+  [ -n "$shas" ] || { echo "в клоне нет коммитов"; return; }
+  shas=$(sort -u <<<"$shas")
+  while read -r sha; do
+    out=$(as_user "$GH_USER" gh api "repos/$repo/commits/$sha" --jq .sha 2>/dev/null)
+    [ "$out" = "$sha" ] || { echo "коммит ${sha:0:12} не найден на GitHub в $repo"; return; }
+  done <<<"$shas"
+}
+
+clean_clones() {
+  local d u mb why head found=0
+  [ -n "$CLONES" ] || { say clones "выключено"; return; }
+  # Без этой проверки отозванный вход gh выглядел бы как «удалять нечего».
+  as_user "$GH_USER" gh api rate_limit --jq .rate.limit >/dev/null 2>&1 || { fail clones "gh от имени $GH_USER не работает"; return; }
+  # shellcheck disable=SC2086  # здесь и раскрываются маски
+  for d in $CLONES; do
+    [ -d "$d" ] && [ ! -L "$d" ] && [ -d "$d/.git" ] && [ ! -L "$d/.git" ] || continue
+    # Путь без ссылок и «..»: с ним сравниваются пути процессов.
+    [ "$(readlink -f -- "$d")" = "$d" ] || { say clones "$d: в пути ссылка, остаётся"; continue; }
+    case "${d##*/}" in queue-*) continue ;; esac
+    found=1
+    u=$(stat -c %U -- "$d")
+    case "$u" in root | UNKNOWN | '') say clones "$d: владелец «$u», остаётся"; continue ;; esac
+    why=$(clone_keep "$d" "$u")
+    [ -z "$why" ] || { say clones "$d: остаётся, $why"; continue; }
+    mb=$(size_mb "$d")
+    head=$(as_user "$u" git -C "$d" rev-parse HEAD 2>/dev/null)
+    say clones "$d: $mb МБ, HEAD $head, удаляется"
+    [ "$APPLY" = 1 ] || continue
+    # Проверка коммитов идёт по сети и могла затянуться.
+    ! clone_busy "$d" || { say clones "$d: занят процессом, остаётся"; continue; }
+    as_user "$u" rm -rf --one-file-system -- "$d" || fail clones "$d: rm"
+  done
+  [ "$found" = 1 ] || say clones "клонов по маскам нет"
+}
+
 before=$(free_mb)
 if [ "$APPLY" = 1 ]; then echo "disk-clean: очистка"; else echo "disk-clean: только показ, ничего не удаляется"; fi
 clean_journal
 clean_apt
 clean_npm
 clean_snap
+clean_clones
 after=$(free_mb)
 if [ "$APPLY" = 1 ]; then
   echo "disk-clean: свободно было $before МБ, стало $after МБ"
