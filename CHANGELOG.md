@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Добавлено
+- `ops/lightsail-wp/README.md`: шаг 0 для новой сети, проверки её репозитория идут на gittest01.
 - `ops/lightsail-wp`: один скрипт сервера WordPress на Lightsail для всех сетей, отличия в файле настроек сети.
 - `ops/lightsail-wp/checks.d/wp-backup.sh`: тревога, если ночной копии сервера WordPress нет или она неполная.
 
