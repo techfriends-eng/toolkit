@@ -149,7 +149,7 @@ clones_fresh() {
   hub=$case_dir/hub/acme/demo
   git init -q --bare "$hub"
   push main
-  EXTRA=("DISKCLEAN_CLONES=$root/*-pr[0-9]* $root/queue-*" "DISKCLEAN_PROC=$case_dir/proc" "DISKCLEAN_GH_URL=file://$case_dir/hub")
+  EXTRA=("DISKCLEAN_CLONES=$root/*-pr[0-9]* $root/queue-*" "DISKCLEAN_PROC=$case_dir/proc" "DISKCLEAN_GH_URL=file://$case_dir/hub" DISKCLEAN_CLONE_ORG=acme)
 }
 push() { git -C "$c" -c push.negotiate=false push -q "$hub" "HEAD:refs/heads/$1"; }
 gone() { [ "$rc" = 0 ] && [ ! -e "$c" ] && ok "клон: $1 — удалён" || bad "клон: $1" "$rc $(grep clones <<<"$out")"; }
@@ -164,10 +164,22 @@ kept "без --apply" "удаляется"
 clones_fresh; mkdir -p "$c/node_modules/x" "$c/dist" "$c/a/__pycache__"; touch "$c/a/m.py"; git -C "$c" add a/m.py; git -C "$c" commit -qm a
 push main; touch "$c/node_modules/x/f" "$c/dist/f" "$c/a/__pycache__/f"
 go; gone "только пакеты, сборка и кэш"
-clones_fresh; git -C "$c" remote set-url origin /tmp/x.bundle; EXTRA+=(DISKCLEAN_CLONE_ORG=acme); go; gone "origin — бандл, организация задана"
+clones_fresh; git -C "$c" remote set-url origin /tmp/x.bundle; go; gone "origin — бандл"
 grep -qx 'gh repos/acme/demo' "$calls" && ok "клон: репозиторий из имени каталога" || bad "репозиторий из имени" "$(cat "$calls")"
 
-clones_fresh; git -C "$c" remote set-url origin /tmp/x.bundle; go; kept "origin — бандл, организации нет" "неизвестно"
+clones_fresh; git -C "$c" remote set-url origin /tmp/x.bundle; mv "$c" "$root/night"; c=$root/night
+EXTRA+=("DISKCLEAN_CLONES=$root/night*"); go; kept "origin — бандл, по имени репозиторий не понять" "неизвестно"
+clones_fresh; git -C "$c" remote set-url origin https://github.com/stranger/demo; go; kept "репозиторий чужой организации" "не из acme"
+clones_fresh; EXTRA+=(DISKCLEAN_CLONE_ORG=); go; kept "организация не задана" "не задан DISKCLEAN_CLONE_ORG"
+[ "$rc" = 1 ] && ok "клон: организация не задана — код 1" || bad "организация не задана" "$rc"
+clones_fresh; git -C "$c" remote set-url origin "$hub"; git -C "$c" -c push.negotiate=false push -q "$hub" HEAD:refs/heads/pr
+git -C "$c" fetch -q; git -C "$hub" update-ref refs/heads/pr "$(git -C "$hub" commit-tree -m forced 'main^{tree}')"
+git -C "$c" fetch -q; git -C "$hub" update-ref refs/heads/pr "$(git -C "$hub" commit-tree -m again 'main^{tree}')"
+git -C "$c" fetch -q; git -C "$c" remote set-url origin https://github.com/acme/demo; go; gone "ветку origin переписали force-push"
+clones_fresh; mkdir -p "$c/.git/modules/sub"; go; kept "подмодуль" "подмодули"
+clones_fresh; mkdir "$c/.git/rebase-apply"; go; kept "остановленный git am" "не закончена"
+clones_fresh; git -C "$c" checkout -q -b side; git -C "$c" commit -q --allow-empty -m two; git -C "$c" reset -q --hard HEAD~1
+git -C "$c" checkout -q main; rm "$c/.git/logs/HEAD"; go; kept "брошенный коммит только в reflog ветки" "нет ни в ветках"
 clones_fresh; out=$(run --apply); rc=$?; kept "свежий" "менялся"
 clones_fresh; echo x >"$c/report.md"; go; kept "неотслеживаемый файл" "свои файлы"
 clones_fresh; echo x >"$c/.env"; go; kept "игнорируемый .env" "свои файлы"

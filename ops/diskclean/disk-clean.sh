@@ -15,7 +15,8 @@
 #   DISKCLEAN_CLONES       маски каталогов с клонами через пробел, пусто — выключено, например
 #                          "/srv/agent-review/*-pr[0-9]* /home/ubuntu/work/*-pr[0-9]*"
 #   DISKCLEAN_CLONE_DAYS   клон, где за столько суток менялся хоть один файл, остаётся, по умолчанию 3
-#   DISKCLEAN_CLONE_ORG    организация GitHub для клонов, у которых origin не GitHub (бандл, путь)
+#   DISKCLEAN_CLONE_ORG    своя организация GitHub, обязательна при заданных масках: клоны чужих репозиториев остаются,
+#                          а если origin не GitHub (бандл, путь), репозиторий берётся из имени каталога «<репо>-pr<N>»
 #   DISKCLEAN_GH_USER      от чьего имени вызывать gh, по умолчанию ubuntu
 #   DISKCLEAN_HIDDEN_MB    тревога, если клоны репозиториев, которых gh не видит, занимают больше, МБ, по умолчанию 500
 # Клон удаляется, только если его никто не держит, в нём нет своих файлов, правок и stash, а каждый коммит из ссылок
@@ -221,7 +222,7 @@ github_commits() {
 
 # clone_keep <каталог> <владелец>: печатает причину оставить клон; пусто — всё проверено, можно удалять.
 clone_keep() {
-  local d=$1 u=$2 out shas url repo list
+  local d=$1 u=$2 out shas url repo list ref
   local -a git=(as_user "$u" git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$d")
   out=$(find "$d" -mtime "-$CLONE_DAYS" -print -quit 2>/dev/null) || { echo "дата файлов не проверена"; return; }
   [ -z "$out" ] || { echo "менялся за последние $CLONE_DAYS сут."; return; }
@@ -234,6 +235,12 @@ clone_keep() {
   [ "$(grep -c '^worktree ' <<<"$out")" = 1 ] || { echo "есть связанные worktree"; return; }
   ! D=$d awk 'index($0, ENVIRON["D"] "/") == 1 { f = 1 } END { exit !f }' <<<"$LENDERS" || { echo "его объекты использует другой клон"; return; }
 
+  # У подмодуля свои stash, reflog и игнорируемые файлы, здесь они не проверяются.
+  [ ! -e "$d/.gitmodules" ] && [ ! -e "$d/.git/modules" ] || { echo "есть подмодули"; return; }
+  # Патчи остановленного git am или rebase лежат только в .git.
+  for out in rebase-apply rebase-merge sequencer MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
+    [ ! -e "$d/.git/$out" ] || { echo "не закончена операция git ($out)"; return; }
+  done
   out=$("${git[@]}" stash list 2>/dev/null) || { echo "stash не проверен"; return; }
   [ -z "$out" ] || { echo "есть stash"; return; }
   # Файлы с флагами assume-unchanged и skip-worktree git status не сравнивает.
@@ -249,13 +256,21 @@ clone_keep() {
     repo=${BASH_REMATCH[3]%.git}
   else
     out=$(basename "$d")
-    [ -n "$CLONE_ORG" ] && [[ $out =~ ^(.+)-pr[0-9] ]] || { echo "неизвестно, какой это репозиторий GitHub"; return; }
+    [[ $out =~ ^(.+)-pr[0-9] ]] || { echo "неизвестно, какой это репозиторий GitHub"; return; }
     repo=$CLONE_ORG/${BASH_REMATCH[1]}
   fi
-  # Все ссылки, кроме копий чужих веток, и reflog: в нём коммиты, сделанные здесь и потом брошенные.
+  # Чужой репозиторий владелец может удалить вместе с нашими коммитами.
+  [ "${repo%%/*}" = "$CLONE_ORG" ] || { echo "репозиторий $repo не из $CLONE_ORG"; return; }
+  # Все ссылки, кроме копий веток origin, и их reflog: в нём коммиты, сделанные здесь и потом брошенные.
   out=$("${git[@]}" for-each-ref --format='%(objecttype) %(*objecttype)' 2>/dev/null) || { echo "ссылки не прочитаны"; return; }
   ! grep -qvE '^(commit |tag commit|)$' <<<"$out" || { echo "есть ссылка не на коммит"; return; }
-  shas=$("${git[@]}" rev-list --no-walk --exclude='refs/remotes/*' --all --reflog HEAD 2>/dev/null) || { echo "коммиты не прочитаны"; return; }
+  shas=$("${git[@]}" rev-list --no-walk --exclude='refs/remotes/*' --all HEAD 2>/dev/null) || { echo "коммиты не прочитаны"; return; }
+  out=$("${git[@]}" for-each-ref --format='%(refname)' 2>/dev/null) || { echo "ссылки не прочитаны"; return; }
+  while IFS= read -r ref; do
+    case "$ref" in refs/remotes/* | refs/tags/*) continue ;; esac
+    out=$("${git[@]}" log -g --format=%H "$ref" -- 2>/dev/null) || { echo "reflog $ref не прочитан"; return; }
+    [ -z "$out" ] || shas+=$'\n'$out
+  done <<<"HEAD"$'\n'"$out"
   [ -n "$shas" ] || { echo "в клоне нет коммитов"; return; }
   list=$(github_commits "$repo") || { echo "$list"; return; }
   out=$(LC_ALL=C sort -u <<<"$shas" | LC_ALL=C comm -23 - "$list") || { echo "коммиты не сверены"; return; }
@@ -277,6 +292,7 @@ remove_clone() {
 clean_clones() {
   local d u mb why head found=0 hidden=0 hidden_mb=0
   [ -n "$CLONES" ] || { say clones "выключено"; return; }
+  [ -n "$CLONE_ORG" ] || { fail clones "не задан DISKCLEAN_CLONE_ORG"; return; }
   # Без этой проверки отозванный вход gh выглядел бы как «удалять нечего».
   as_user "$GH_USER" gh api rate_limit --jq .rate.limit >/dev/null 2>&1 || { fail clones "gh от имени $GH_USER не работает"; return; }
   CLONE_TMP=$(mktemp -d) || { fail clones "временный каталог"; return; }
