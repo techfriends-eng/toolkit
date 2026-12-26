@@ -53,17 +53,20 @@ dsn_is "пароль параметром адреса" 'postgres://h/d?sslmode=
 dsn_is "пароль единственным параметром адреса" 'postgresql://u@h/d?password=p' 'postgresql://u@h/d' 'p'
 dsn_is "пароль при пустом имени пользователя" 'postgresql://:s3cret@h/d' 'postgresql://@h/d' 's3cret'
 dsn_is "порт и несколько хостов — не пароль" 'postgres://u@h1:1,h2:2/d' 'postgres://u@h1:1,h2:2/d' ''
+dsn_is "пароль и хвостовой «&»" 'postgres://u:s3cret@h/d?sslmode=require&' 'postgres://u@h/d?sslmode=require&' 's3cret'
 dsn_is "«?» в пароле" 'postgres://u:a?s3cret@h/d' 'postgres://u@h/d' 'a?s3cret'
 dsn_is "«?» в имени" 'postgres://u?x:s3cret@h/d' 'postgres://u?x@h/d' 's3cret'
 for good_dsn in 'postgres://h' 'postgres:///d' 'postgresql://h:5432/d?' 'postgres://u@[::1]:5432/d' 'postgres://u@%2Fvar%2Frun/d' \
-  'postgres://h:5432/d?application_name=me@x&options=-c%20a=b:c' 'postgres://u@h1,h2:2?sslmode=require'; do
+  'postgres://h:5432/d?application_name=me@x&options=-c%20a=b:c' 'postgres://u@h1,h2:2?sslmode=require' \
+  'postgres://u@h/d?sslmode=require&' 'postgres://h/my@db' 'postgres://u@h/my@db?sslmode=require'; do
   dsn_is "адрес без пароля не меняется: $good_dsn" "$good_dsn" "$good_dsn" ''
 done
 dsn_is "одно имя базы" 'ledger' 'ledger' ''
 for bad_dsn in "host=h password='s3cret user=u" 'host=h PASSWORD=s3cret user=u' 'host=h sslpassword=s3cret' \
   "user=u dbname='host=h password=s3cret'" 'postgres://u@h/d?Password=s3cret' 'postgres://h/d?password=a&password=s3cret' 'postgres://u@h/d?pass%77ord=s3cret' \
   'postgres://u@h/d?sslmode=require&%70assword=s3cret' 'postgres://u:a/s3cret@h/d' 'postgres://u:a@s3cret@h/d' 'postgres://:a/s3cret@h/d' \
-  'postgres://u:ab?c/s3cret@h/d' 'postgres://u:a@s3cret?x@h/d' 'postgres://u:1/a?s3cret@h/d'; do
+  'postgres://u:ab?c/s3cret@h/d' 'postgres://u:a@s3cret?x@h/d' 'postgres://u:1/a?s3cret@h/d' \
+  'postgres://u:a@b/s3cret@h' 'postgres://u:a@h/s3cret@h/d' 'postgres://u@h/d?a=b&&password=s3cret&password=c'; do
   rm -f "$PSQL_ARGS"
   out=$(LLM_LEDGER_DB_URL=$bad_dsn llm_ledger_log s m 2>&1)
   [ ! -e "$PSQL_ARGS" ] && [[ $out == *"не разобран"* && $out != *s3cret* ]] && ok "неразобранный DSN: psql не вызван, пароль не напечатан (${bad_dsn//s3cret/…})" || bad "неразобранный DSN $bad_dsn: $out"

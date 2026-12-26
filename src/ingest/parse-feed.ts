@@ -10,33 +10,72 @@ export type FeedItem = {
   author: string;
 };
 
+type Span = { start: number; end: number; open: RegExpExecArray; attrs: string; inner: string };
+
+/**
+ * Пары «открывающий … ближайший закрывающий», как у `open[\s\S]*?close`, но за один проход: закрывающего дальше нет —
+ * поиск окончен. Ленивое выражение на испорченной ленте ищет его заново от каждого открывающего (200 КБ — секунды).
+ * `tagEnd` — открывающий тег тянется до «>»: `[^>]*` внутри `open` дал бы тот же перебор.
+ */
+function spans(text: string, open: string, close: string, tagEnd = false): Span[] {
+  const openRe = new RegExp(open, "gi");
+  const closeRe = new RegExp(close, "gi");
+  const out: Span[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = openRe.exec(text))) {
+    const attrsAt = openRe.lastIndex;
+    const gt = tagEnd ? text.indexOf(">", attrsAt) : attrsAt;
+    if (gt < 0) break;
+    const innerAt = tagEnd ? gt + 1 : gt;
+    closeRe.lastIndex = innerAt;
+    const closing = closeRe.exec(text);
+    if (!closing) break;
+    const end = closeRe.lastIndex;
+    out.push({
+      start: match.index,
+      end,
+      open: match,
+      attrs: text.slice(attrsAt, gt),
+      inner: text.slice(innerAt, closing.index),
+    });
+    openRe.lastIndex = end;
+  }
+  return out;
+}
+
+function dropElement(html: string, tag: string): string {
+  let out = "";
+  let at = 0;
+  for (const { start, end } of spans(html, `<${tag}`, `</${tag}>`)) {
+    out += `${html.slice(at, start)} `;
+    at = end;
+  }
+  return out + html.slice(at);
+}
+
+/** Часть до последнего «>»: дальше тегов нет, а каждый «<» искал бы конец до конца текста. */
+const tagged = (html: string) => html.slice(0, html.lastIndexOf(">") + 1);
+
+function dropTags(html: string): string {
+  const head = tagged(html);
+  return head.replace(/<[^>]+>/g, " ") + html.slice(head.length);
+}
+
 export function stripHtml(html: string): string {
-  return decodeEntities(
-    html
-      .replace(/<script[\s\S]*?<\/script>/gi, " ")
-      .replace(/<style[\s\S]*?<\/style>/gi, " ")
-      .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
-      .replace(/<[^>]+>/g, " ")
-      .replace(/\s+/g, " ")
-      .trim(),
-  );
+  const text = ["script", "style", "noscript"].reduce(dropElement, html);
+  return decodeEntities(dropTags(text).replace(/\s+/g, " ").trim());
 }
 
 type Element = { text: string; type: string; cdata: boolean };
 
 function elements(block: string, tag: string): Element[] {
-  const re = new RegExp(`<${tag}(\\s[^>]*|)>([\\s\\S]*?)</${tag}>`, "gi");
-  const out: Element[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(block))) {
-    const raw = match[2] ?? "";
-    const type = match[1]?.match(/\stype\s*=\s*["']([\w/+-]+)["']/i)?.[1].toLowerCase() ?? "";
+  return spans(block, `<${tag}(?=[\\s>])`, `</${tag}>`, true).map(({ attrs, inner }) => {
+    const type = attrs.match(/\stype\s*=\s*["']([\w/+-]+)["']/i)?.[1].toLowerCase() ?? "";
     // «]]>» внутри текста лента режет на две секции CDATA подряд: берём все.
-    const cdata = [...raw.matchAll(/<!\[CDATA\[([\s\S]*?)\]\]>/gi)];
-    const text = cdata.length > 0 ? cdata.map((m) => m[1]).join("") : raw;
-    out.push({ text, type, cdata: cdata.length > 0 });
-  }
-  return out;
+    const cdata = spans(inner, "<!\\[CDATA\\[", "\\]\\]>");
+    const text = cdata.length > 0 ? cdata.map((section) => section.inner).join("") : inner;
+    return { text, type, cdata: cdata.length > 0 };
+  });
 }
 
 function firstElement(block: string, tags: string[]): Element | null {
@@ -79,7 +118,7 @@ function plainText(el: Element | null, isTitle = false): string {
 
 function atomHref(block: string): string {
   // Ссылка на статью — rel="alternate" или без rel; self, edit, replies, enclosure ведут не на неё.
-  for (const [tag] of block.matchAll(/<link\b[^>]*>/gi)) {
+  for (const [tag] of tagged(block).matchAll(/<link\b[^>]*>/gi)) {
     const rel = tag.match(/\brel=["']([^"']*)["']/i)?.[1] ?? "alternate";
     const href = tag.match(/\bhref=(?:"([^"]+)"|'([^']+)')/i);
     if (href && rel.toLowerCase() === "alternate") return decodeEntities(href[1] ?? href[2]).trim();
@@ -102,8 +141,7 @@ function parseDate(raw: string): string | null {
 }
 
 function blocks(xml: string, tag: string): string[] {
-  const re = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?</${tag}>`, "gi");
-  return xml.match(re) ?? [];
+  return spans(xml, `<${tag}\\b`, `</${tag}>`, true).map(({ start, end }) => xml.slice(start, end));
 }
 
 export function parseFeed(xml: string): FeedItem[] {
@@ -135,15 +173,13 @@ export function extractHtmlLinks(html: string, pattern: RegExp): FeedItem[] {
   const matches = new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, ""));
   const seen = new Set<string>();
   const items: FeedItem[] = [];
-  const hrefRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = hrefRe.exec(html))) {
-    const href = decodeEntities(match[1] ?? "")
+  for (const { open, inner } of spans(html, `<a\\b[^>]*href=["']([^"']+)["'][^>]*>`, "</a>")) {
+    const href = decodeEntities(open[1] ?? "")
       .split("#")[0]
       .split("?")[0];
     if (!matches.test(href) || seen.has(href)) continue;
     seen.add(href);
-    const title = stripHtml(match[2] ?? "").slice(0, 280);
+    const title = stripHtml(inner).slice(0, 280);
     const slug = href.replace(/\/+$/, "").split("/").pop()?.replace(/-/g, " ") ?? "";
     items.push({
       title: title || slug,

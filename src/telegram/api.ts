@@ -22,6 +22,11 @@ export type SendMessage = {
   /** Кнопки вешаются только на последний кусок длинного сообщения. */
   replyMarkup?: unknown;
   disablePreview?: boolean;
+  /**
+   * Продолжить длинное сообщение после сбоя: `messageIds` из ошибки прошлого вызова с тем же текстом. Столько первых
+   * кусков пропускается, и в ответе их номера стоят первыми.
+   */
+  sentIds?: readonly number[];
 };
 
 export class TelegramError extends Error {
@@ -31,12 +36,23 @@ export class TelegramError extends Error {
   readonly code: number | undefined;
   /** Код 429: сколько секунд просит подождать Telegram. */
   readonly retryAfter: number | undefined;
+  /** Куски длинного `sendMessage`, ушедшие до сбоя: повтор целиком прислал бы их дублями. */
+  readonly messageIds: number[] = [];
   constructor(method: string, code: number | undefined, description: string, retryAfter?: number) {
     super(`Telegram ${method}: ${description}`);
     this.method = method;
     this.code = code;
     this.retryAfter = retryAfter;
   }
+}
+
+/**
+ * Номера кусков, ушедших до сбоя `sendMessage`: они есть и у сетевой ошибки, не только у `TelegramError`. Таймаут — случай
+ * неясный: последний кусок мог дойти без ответа, и продолжение с `sentIds` пришлёт его ещё раз.
+ */
+export function sentMessageIds(err: unknown): number[] {
+  const ids = (err as { messageIds?: unknown } | null | undefined)?.messageIds;
+  return Array.isArray(ids) ? (ids as number[]) : [];
 }
 
 export function createTelegram(opts: {
@@ -114,9 +130,10 @@ export function createTelegram(opts: {
   async function sendMessage(msg: SendMessage): Promise<{ messageIds: number[] }> {
     const parseMode = msg.parseMode === undefined ? "HTML" : msg.parseMode;
     const chunks = parseMode === "HTML" ? splitTelegramHtml(msg.text) : splitTelegram(msg.text);
-    const messageIds: number[] = [];
+    const messageIds: number[] = [...(msg.sentIds ?? [])];
     const budget = { left: maxFloodWaitMs };
     for (const [i, chunk] of chunks.entries()) {
+      if (i < messageIds.length) continue;
       const params: Record<string, unknown> = {
         chat_id: msg.chatId,
         text: chunk,
@@ -127,8 +144,12 @@ export function createTelegram(opts: {
       if (msg.threadId) params.message_thread_id = msg.threadId;
       if (parseMode) params.parse_mode = parseMode;
       if (msg.replyMarkup && i === chunks.length - 1) params.reply_markup = msg.replyMarkup;
-      const sent = await callWithin<{ message_id: number }>("sendMessage", params, budget);
-      messageIds.push(sent.message_id);
+      try {
+        const sent = await callWithin<{ message_id: number }>("sendMessage", params, budget);
+        messageIds.push(sent.message_id);
+      } catch (err) {
+        throw err instanceof Error ? Object.assign(err, { messageIds }) : err;
+      }
     }
     return { messageIds };
   }

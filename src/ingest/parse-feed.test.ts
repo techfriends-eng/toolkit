@@ -125,3 +125,41 @@ test("враждебный заголовок не занимает процес
   parseFeed(`<rss><item><title>${deep}</title><link>https://x/1</link></item></rss>`);
   assert.ok(performance.now() - start < 1000);
 });
+
+test("испорченная лента: незакрытые теги не дают квадратичного разбора", () => {
+  // Прежний разбор на каждом из этих входов работал бы секунды и дольше.
+  const many = (part: string) => part.repeat(Math.ceil(400_000 / part.length));
+  const item = (body: string) =>
+    `<rss><item><title>T</title><link>https://x/1</link>${body}</item></rss>`;
+  const inputs = [
+    many("<item>"),
+    many("<item "),
+    many("<entry>"),
+    item(many("<description>")),
+    item(many("<description ")),
+    item(`<description>${many("<![CDATA[")}</description>`),
+    item(`<description><![CDATA[${many("<script>")}]]></description>`),
+    item(`<description><![CDATA[${many("<")}]]></description>`),
+    `<feed><entry><title>T</title>${many("<link ")}</entry></feed>`,
+  ];
+  for (const xml of inputs) {
+    const started = performance.now();
+    parseFeed(xml);
+    const ms = performance.now() - started;
+    assert.ok(ms < 1000, `${xml.slice(0, 80)}: ${Math.round(ms)} мс`);
+  }
+  const started = performance.now();
+  extractHtmlLinks(many('<a href="https://x/1">'), /x/);
+  assert.ok(performance.now() - started < 1000);
+});
+
+test("незакрытый элемент не прячет целые записи до него", () => {
+  const items = parseFeed(
+    `<rss><item><title>A</title><link>https://x/1</link></item>
+     <ITEM a="1"><title>B</title><link>https://x/2</link><description>без конца</ITEM><item><title>C</title>`,
+  );
+  assert.deepEqual(
+    items.map((i) => i.title),
+    ["A", "B"],
+  );
+});
