@@ -142,3 +142,13 @@ test("closeCard: составной эмодзи на границе обрез�
   assert.equal(shown.replaceAll(family, ""), "");
   assert.ok([...String(calls[0].text)].length <= 4096);
 });
+
+test("closeCard: один знак длиннее предела обрезается внутри, текст не пропадает", async () => {
+  const calls: Record<string, unknown>[] = [];
+  const tg = {
+    call: async (_: string, params: Record<string, unknown> = {}) => void calls.push(params),
+  } as unknown as TelegramClient;
+  await closeCard(tg, { chatId: 1, messageId: 2, text: `я${"\u0301".repeat(5000)}` }, "✅");
+  assert.ok(String(calls[0].text).startsWith("я"));
+  assert.equal([...String(calls[0].text)].length, 4096);
+});
