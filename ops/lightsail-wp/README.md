@@ -5,6 +5,9 @@
 
 Порядок для новой сети:
 
+0. Репозиторий сети приватный, в `techfriends-eng`, и его проверки идут на gittest01, а не на платных минутах GitHub:
+   `runs-on`, имена тестовых контейнеров и порт стенда по handbook `standards/06-testing.md`, раздел CI. До остальных
+   шагов: `scripts/audit.sh <репозиторий>` из handbook даёт PASS в пункте C31, первый прогон прошёл на раннере `yc-…`.
 1. Mac владельца: `lightsail-wp.sh сеть.conf provision` (платно, 12 $ в месяц).
 2. Сервер: `sudo lightsail-wp.sh сеть.conf bootstrap-host`, затем войти заново.
 3. Сертификаты Cloudflare Origin CA в `<BASE_DIR>/certs/<домен>.pem` и `.key`, root, 600. Режим зоны: Full (strict).
