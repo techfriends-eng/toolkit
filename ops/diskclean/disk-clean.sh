@@ -17,6 +17,7 @@
 #   DISKCLEAN_CLONE_DAYS   клон, где за столько суток менялся хоть один файл, остаётся, по умолчанию 3
 #   DISKCLEAN_CLONE_ORG    организация GitHub для клонов, у которых origin не GitHub (бандл, путь)
 #   DISKCLEAN_GH_USER      от чьего имени вызывать gh, по умолчанию ubuntu
+#   DISKCLEAN_HIDDEN_MB    тревога, если клоны репозиториев, которых gh не видит, занимают больше, МБ, по умолчанию 500
 # Клон удаляется, только если его никто не держит, в нём нет своих файлов, правок и stash, а каждый коммит из веток,
 # тегов и reflog есть на GitHub. Не удалось проверить — остаётся. Каталоги queue-* (клоны очереди) остаются всегда.
 # Выход: 0 — всё прошло или пропущено с причиной, 1 — шаг не удался (остальные выполняются), 2 — неверный вызов.
@@ -55,8 +56,9 @@ CLONES=${DISKCLEAN_CLONES:-}
 CLONE_DAYS=${DISKCLEAN_CLONE_DAYS:-3}
 CLONE_ORG=${DISKCLEAN_CLONE_ORG:-}
 GH_USER=${DISKCLEAN_GH_USER:-ubuntu}
+HIDDEN_MB=${DISKCLEAN_HIDDEN_MB:-500}
 PROC=${DISKCLEAN_PROC:-/proc}
-for v in "$JOURNAL_MB" "$NPM_MB"; do
+for v in "$JOURNAL_MB" "$NPM_MB" "$HIDDEN_MB"; do
   [[ $v =~ ^[0-9]+$ ]] || { echo "disk-clean: предел «$v» не целое число МБ" >&2; exit 2; }
 done
 [[ $CLONE_DAYS =~ ^[1-9][0-9]*$ ]] || { echo "disk-clean: DISKCLEAN_CLONE_DAYS «$CLONE_DAYS» не число суток от 1" >&2; exit 2; }
@@ -207,6 +209,8 @@ clone_keep() {
     [ -n "$CLONE_ORG" ] && [[ $out =~ ^(.+)-pr[0-9] ]] || { echo "неизвестно, какой это репозиторий GitHub"; return; }
     repo=$CLONE_ORG/${BASH_REMATCH[1]}
   fi
+  # Приватный репозиторий, которого вход gh не видит, отвечает тем же 404, что и отсутствующий коммит.
+  [ -n "$(as_user "$GH_USER" gh api "repos/$repo" --jq .full_name 2>/dev/null)" ] || { echo "нет доступа к $repo от имени $GH_USER"; return; }
   # --reflog: коммиты, сделанные здесь и потом брошенные; --branches --tags HEAD: всё, что видно сейчас.
   shas=$("${git[@]}" rev-list --no-walk --branches --tags --reflog HEAD 2>/dev/null) || { echo "коммиты не прочитаны"; return; }
   [ -n "$shas" ] || { echo "в клоне нет коммитов"; return; }
@@ -218,7 +222,7 @@ clone_keep() {
 }
 
 clean_clones() {
-  local d u mb why head found=0
+  local d u mb why head found=0 hidden=0 hidden_mb=0
   [ -n "$CLONES" ] || { say clones "выключено"; return; }
   # Без этой проверки отозванный вход gh выглядел бы как «удалять нечего».
   as_user "$GH_USER" gh api rate_limit --jq .rate.limit >/dev/null 2>&1 || { fail clones "gh от имени $GH_USER не работает"; return; }
@@ -232,7 +236,11 @@ clean_clones() {
     u=$(stat -c %U -- "$d")
     case "$u" in root | UNKNOWN | '') say clones "$d: владелец «$u», остаётся"; continue ;; esac
     why=$(clone_keep "$d" "$u")
-    [ -z "$why" ] || { say clones "$d: остаётся, $why"; continue; }
+    if [ -n "$why" ]; then
+      say clones "$d: остаётся, $why"
+      [[ $why != "нет доступа"* ]] || { mb=$(size_mb "$d"); hidden=$((hidden + 1)) hidden_mb=$((hidden_mb + ${mb:-0})); }
+      continue
+    fi
     mb=$(size_mb "$d")
     head=$(as_user "$u" git -C "$d" rev-parse HEAD 2>/dev/null)
     say clones "$d: $mb МБ, HEAD $head, удаляется"
@@ -242,6 +250,9 @@ clean_clones() {
     as_user "$u" rm -rf --one-file-system -- "$d" || fail clones "$d: rm"
   done
   [ "$found" = 1 ] || say clones "клонов по маскам нет"
+  [ "$hidden" = 0 ] || say clones "без доступа к репозиторию: $hidden, $hidden_mb МБ"
+  # Такие клоны сами не уйдут никогда. Пока их мало, это строка в журнале, дальше — тревога.
+  [ "$hidden_mb" -le "$HIDDEN_MB" ] || fail clones "клоны без доступа к репозиторию занимают больше $HIDDEN_MB МБ"
 }
 
 before=$(free_mb)

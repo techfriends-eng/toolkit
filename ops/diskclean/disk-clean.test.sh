@@ -127,7 +127,8 @@ run --apply >/dev/null
 {
   stub gh 'case "$*" in
     "api rate_limit"*) exit "${GH_RC:-0}" ;;
-    *) p=${2#repos/}; echo "gh ${p%/commits/*}" >>"$CALLS"; s=${2##*/}; grep -qx "$s" "$GH_SHAS" && echo "$s" ;;
+    */commits/*) p=${2#repos/}; echo "gh ${p%/commits/*}" >>"$CALLS"; s=${2##*/}; grep -qx "$s" "$GH_SHAS" && echo "$s" ;;
+    *) [ -n "${GH_HIDDEN:-}" ] || echo "${2#repos/}" ;;
   esac'
   stub stat 'echo "${OWNER:-dev}"'
 }
@@ -178,6 +179,10 @@ clones_fresh; EXTRA+=("DISKCLEAN_PROC=$case_dir/none"); go; kept "/proc не п�
 clones_fresh; EXTRA+=(OWNER=root); go; kept "владелец root" "владелец"
 clones_fresh; mv "$c" "$root/queue-demo"; c=$root/queue-demo; go; kept "клон очереди" "клонов по маскам нет"
 clones_fresh; mv "$c" "$case_dir/real"; ln -s "$case_dir/real" "$c"; out=$(run --apply); rc=$?; kept "ссылка вместо каталога" "клонов по маскам нет"
+clones_fresh; EXTRA+=(GH_HIDDEN=1); go; kept "репозиторий не виден gh" "нет доступа к acme/demo"
+[ "$rc" = 0 ] && grep -q 'без доступа к репозиторию: 1' <<<"$out" && ok "клон: недоступные посчитаны, код 0" || bad "недоступные посчитаны" "$rc $out"
+clones_fresh; EXTRA+=(GH_HIDDEN=1 DISKCLEAN_HIDDEN_MB=0); head -c 2000000 /dev/zero >"$c/.git/pad"; go
+[ "$rc" = 1 ] && [ -e "$c" ] && ok "клон: недоступные сверх предела — код 1" || bad "недоступные сверх предела" "$rc $out"
 clones_fresh; EXTRA+=(GH_RC=1); go
 [ "$rc" = 1 ] && [ -e "$c" ] && ok "gh не работает — код 1, клоны целы" || bad "gh не работает" "$rc $out"
 clones_fresh; EXTRA+=(DISKCLEAN_CLONES=); go; kept "маски не заданы" "clones *выключено"
