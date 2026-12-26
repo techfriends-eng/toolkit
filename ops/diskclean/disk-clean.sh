@@ -18,8 +18,8 @@
 #   DISKCLEAN_CLONE_ORG    организация GitHub для клонов, у которых origin не GitHub (бандл, путь)
 #   DISKCLEAN_GH_USER      от чьего имени вызывать gh, по умолчанию ubuntu
 #   DISKCLEAN_HIDDEN_MB    тревога, если клоны репозиториев, которых gh не видит, занимают больше, МБ, по умолчанию 500
-# Клон удаляется, только если его никто не держит, в нём нет своих файлов, правок и stash, а каждый коммит из веток,
-# тегов и reflog есть на GitHub. Не удалось проверить — остаётся. Каталоги queue-* (клоны очереди) остаются всегда.
+# Клон удаляется, только если его никто не держит, в нём нет своих файлов, правок и stash, а каждый коммит из ссылок
+# и reflog достижим на GitHub из ветки, тега или PR. Не удалось проверить — остаётся. Каталоги queue-* (клоны очереди) остаются всегда.
 # Выход: 0 — всё прошло или пропущено с причиной, 1 — шаг не удался (остальные выполняются), 2 — неверный вызов.
 set -uo pipefail
 
@@ -58,6 +58,7 @@ CLONE_ORG=${DISKCLEAN_CLONE_ORG:-}
 GH_USER=${DISKCLEAN_GH_USER:-ubuntu}
 HIDDEN_MB=${DISKCLEAN_HIDDEN_MB:-500}
 PROC=${DISKCLEAN_PROC:-/proc}
+GH_URL=${DISKCLEAN_GH_URL:-https://github.com}
 for v in "$JOURNAL_MB" "$NPM_MB" "$HIDDEN_MB"; do
   [[ $v =~ ^[0-9]+$ ]] || { echo "disk-clean: предел «$v» не целое число МБ" >&2; exit 2; }
 done
@@ -163,7 +164,7 @@ as_user() {
   shift
   home=$(getent passwd "$u" | cut -d: -f6)
   [ -n "$home" ] || return 1
-  runuser -u "$u" -- env HOME="$home" GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 "$@" </dev/null
+  runuser -u "$u" -- env HOME="$home" GIT_OPTIONAL_LOCKS=0 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 "$@" </dev/null
 }
 
 # Держит ли кто-то каталог: cwd, открытые файлы или путь в команде. Не узнали — считаем, что держит.
@@ -179,23 +180,65 @@ clone_busy() {
     END { exit !f }' <<<"$args"
 }
 
+# Чьи объекты нужны другим клонам (git clone --shared, --reference): абсолютные пути из alternates рядом со всеми масками.
+clone_lenders() {
+  local d parents alt line
+  # shellcheck disable=SC2086
+  parents=$(for d in $CLONES; do dirname "$d"; done | sort -u)
+  while IFS= read -r d; do
+    for alt in "$d"/*/.git/objects/info/alternates "$d"/*/objects/info/alternates; do
+      [ -e "$alt" ] || continue
+      while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in '' | '#'*) continue ;; /*) ;; *) line=${alt%/info/alternates}/$line ;; esac
+        readlink -m -- "$line"
+      done <"$alt"
+    done
+  done <<<"$parents"
+}
+
+# github_commits <репо>: печатает имя файла со всеми коммитами, достижимыми на GitHub из веток, тегов и PR; без него —
+# причину и код 1. API commits/<sha> не годится: он отвечает и на коммит удалённой ветки, который GitHub потом сотрёт.
+# Скачиваются только коммиты, без файлов, один раз на репозиторий.
+github_commits() {
+  local repo=$1 list err
+  list=$CLONE_TMP/${repo//\//__}
+  [ ! -e "$list" ] || { echo "$list"; return; }
+  # gh печатает тело ответа 404 в stdout, поэтому решает код возврата.
+  if ! err=$(as_user "$GH_USER" gh api "repos/$repo" --jq .full_name 2>&1 >/dev/null); then
+    # Приватный репозиторий, которого вход gh не видит, тоже отвечает 404.
+    if grep -q 'HTTP 404' <<<"$err"; then echo "нет доступа к $repo от имени $GH_USER"; else echo "GitHub не ответил о $repo"; fi
+    return 1
+  fi
+  if ! as_user "$GH_USER" git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+    clone -q --mirror --filter=tree:0 "$GH_URL/$repo" "$GH_TMP/${repo//\//__}" >/dev/null 2>&1 ||
+    ! as_user "$GH_USER" git -C "$GH_TMP/${repo//\//__}" rev-list --exclude='refs/pull/*/merge' --all >"$list.part" 2>/dev/null ||
+    ! LC_ALL=C sort -u -o "$list.part" "$list.part" || ! mv "$list.part" "$list"; then
+    echo "GitHub не ответил о $repo"
+    return 1
+  fi
+  echo "$list"
+}
+
 # clone_keep <каталог> <владелец>: печатает причину оставить клон; пусто — всё проверено, можно удалять.
 clone_keep() {
-  local d=$1 u=$2 out shas sha url repo alt
+  local d=$1 u=$2 out shas url repo list
   local -a git=(as_user "$u" git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$d")
   out=$(find "$d" -mtime "-$CLONE_DAYS" -print -quit 2>/dev/null) || { echo "дата файлов не проверена"; return; }
   [ -z "$out" ] || { echo "менялся за последние $CLONE_DAYS сут."; return; }
+  # Чужой файл оборвал бы удаление на середине.
+  out=$(find "$d" ! -uid "$(stat -c %u -- "$d")" -print -quit 2>/dev/null) || { echo "владелец файлов не проверен"; return; }
+  [ -z "$out" ] || { echo "внутри файлы другого владельца"; return; }
   ! clone_busy "$d" || { echo "занят процессом"; return; }
 
   out=$("${git[@]}" worktree list --porcelain 2>/dev/null) || { echo "git не прочитал клон"; return; }
   [ "$(grep -c '^worktree ' <<<"$out")" = 1 ] || { echo "есть связанные worktree"; return; }
-  for alt in "$(dirname "$d")"/*/.git/objects/info/alternates; do
-    [ -e "$alt" ] || continue
-    ! grep -qF -- "$d/" "$alt" || { echo "его объекты использует ${alt%/.git/*}"; return; }
-  done
+  ! D=$d awk 'index($0, ENVIRON["D"] "/") == 1 { f = 1 } END { exit !f }' <<<"$LENDERS" || { echo "его объекты использует другой клон"; return; }
 
   out=$("${git[@]}" stash list 2>/dev/null) || { echo "stash не проверен"; return; }
   [ -z "$out" ] || { echo "есть stash"; return; }
+  # Файлы с флагами assume-unchanged и skip-worktree git status не сравнивает.
+  out=$("${git[@]}" ls-files -v 2>/dev/null) || { echo "файлы не проверены"; return; }
+  ! grep -q '^[a-zS] ' <<<"$out" || { echo "есть файлы, скрытые от git status"; return; }
   out=$("${git[@]}" status --porcelain --ignored --untracked-files=normal 2>/dev/null) || { echo "git status не прошёл"; return; }
   # Восстановимое: пакеты и кэши; сборка — только если проект сам её игнорирует. Остальное может быть отчётом или .env.
   out=$(grep -vE '^(\?\?|!!) ([^"]*/)?(node_modules|__pycache__|\.pytest_cache|\.ruff_cache)/?$|^!! ([^"]*/)?(dist|coverage)/$' <<<"$out")
@@ -209,16 +252,26 @@ clone_keep() {
     [ -n "$CLONE_ORG" ] && [[ $out =~ ^(.+)-pr[0-9] ]] || { echo "неизвестно, какой это репозиторий GitHub"; return; }
     repo=$CLONE_ORG/${BASH_REMATCH[1]}
   fi
-  # Приватный репозиторий, которого вход gh не видит, отвечает тем же 404, что и отсутствующий коммит.
-  [ -n "$(as_user "$GH_USER" gh api "repos/$repo" --jq .full_name 2>/dev/null)" ] || { echo "нет доступа к $repo от имени $GH_USER"; return; }
-  # --reflog: коммиты, сделанные здесь и потом брошенные; --branches --tags HEAD: всё, что видно сейчас.
-  shas=$("${git[@]}" rev-list --no-walk --branches --tags --reflog HEAD 2>/dev/null) || { echo "коммиты не прочитаны"; return; }
+  # Все ссылки, кроме копий чужих веток, и reflog: в нём коммиты, сделанные здесь и потом брошенные.
+  out=$("${git[@]}" for-each-ref --format='%(objecttype) %(*objecttype)' 2>/dev/null) || { echo "ссылки не прочитаны"; return; }
+  ! grep -qvE '^(commit |tag commit|)$' <<<"$out" || { echo "есть ссылка не на коммит"; return; }
+  shas=$("${git[@]}" rev-list --no-walk --exclude='refs/remotes/*' --all --reflog HEAD 2>/dev/null) || { echo "коммиты не прочитаны"; return; }
   [ -n "$shas" ] || { echo "в клоне нет коммитов"; return; }
-  shas=$(sort -u <<<"$shas")
-  while read -r sha; do
-    out=$(as_user "$GH_USER" gh api "repos/$repo/commits/$sha" --jq .sha 2>/dev/null)
-    [ "$out" = "$sha" ] || { echo "коммит ${sha:0:12} не найден на GitHub в $repo"; return; }
-  done <<<"$shas"
+  list=$(github_commits "$repo") || { echo "$list"; return; }
+  out=$(LC_ALL=C sort -u <<<"$shas" | LC_ALL=C comm -23 - "$list") || { echo "коммиты не сверены"; return; }
+  [ -z "$out" ] || echo "коммита ${out:0:12} нет ни в ветках, ни в тегах, ни в PR $repo"
+}
+
+# remove_clone <каталог> <владелец>: сначала переименовать, чтобы новый запуск не занял каталог посреди удаления.
+remove_clone() {
+  local d=$1 u=$2 t=$1.disk-clean.$$
+  as_user "$u" mv -T -n -- "$d" "$t" && [ ! -e "$d" ] && [ -d "$t" ] || { fail clones "$d: не переименован"; return; }
+  if clone_busy "$t" || clone_busy "$d"; then
+    as_user "$u" mv -T -n -- "$t" "$d"
+    if [ -e "$t" ]; then fail clones "$d: занят, остался под именем $t"; else say clones "$d: занят процессом, остаётся"; fi
+    return
+  fi
+  as_user "$u" rm -rf --one-file-system -- "$t" || fail clones "$t: rm"
 }
 
 clean_clones() {
@@ -226,6 +279,10 @@ clean_clones() {
   [ -n "$CLONES" ] || { say clones "выключено"; return; }
   # Без этой проверки отозванный вход gh выглядел бы как «удалять нечего».
   as_user "$GH_USER" gh api rate_limit --jq .rate.limit >/dev/null 2>&1 || { fail clones "gh от имени $GH_USER не работает"; return; }
+  CLONE_TMP=$(mktemp -d) || { fail clones "временный каталог"; return; }
+  trap 'rm -rf -- "${CLONE_TMP:?}"; [ -z "${GH_TMP:-}" ] || as_user "$GH_USER" rm -rf -- "$GH_TMP"' EXIT
+  GH_TMP=$(as_user "$GH_USER" mktemp -d) || { fail clones "временный каталог $GH_USER"; return; }
+  LENDERS=$(clone_lenders)
   # shellcheck disable=SC2086  # здесь и раскрываются маски
   for d in $CLONES; do
     [ -d "$d" ] && [ ! -L "$d" ] && [ -d "$d/.git" ] && [ ! -L "$d/.git" ] || continue
@@ -236,18 +293,19 @@ clean_clones() {
     u=$(stat -c %U -- "$d")
     case "$u" in root | UNKNOWN | '') say clones "$d: владелец «$u», остаётся"; continue ;; esac
     why=$(clone_keep "$d" "$u")
-    if [ -n "$why" ]; then
-      say clones "$d: остаётся, $why"
-      [[ $why != "нет доступа"* ]] || { mb=$(size_mb "$d"); hidden=$((hidden + 1)) hidden_mb=$((hidden_mb + ${mb:-0})); }
-      continue
-    fi
     mb=$(size_mb "$d")
+    case "$why" in
+      '') ;;
+      "GitHub не ответил"*) fail clones "$d: $why"; continue ;;
+      *)
+        say clones "$d: остаётся, $why"
+        [[ $why != "нет доступа"* ]] || hidden=$((hidden + 1)) hidden_mb=$((hidden_mb + ${mb:-0}))
+        continue
+        ;;
+    esac
     head=$(as_user "$u" git -C "$d" rev-parse HEAD 2>/dev/null)
     say clones "$d: $mb МБ, HEAD $head, удаляется"
-    [ "$APPLY" = 1 ] || continue
-    # Проверка коммитов идёт по сети и могла затянуться.
-    ! clone_busy "$d" || { say clones "$d: занят процессом, остаётся"; continue; }
-    as_user "$u" rm -rf --one-file-system -- "$d" || fail clones "$d: rm"
+    [ "$APPLY" = 0 ] || remove_clone "$d" "$u"
   done
   [ "$found" = 1 ] || say clones "клонов по маскам нет"
   [ "$hidden" = 0 ] || say clones "без доступа к репозиторию: $hidden, $hidden_mb МБ"
