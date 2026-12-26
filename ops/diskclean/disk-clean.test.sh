@@ -176,6 +176,7 @@ clones_fresh; git -C "$c" remote set-url origin "$hub"; git -C "$c" -c push.nego
 git -C "$c" fetch -q; git -C "$hub" update-ref refs/heads/pr "$(git -C "$hub" commit-tree -m forced 'main^{tree}')"
 git -C "$c" fetch -q; git -C "$hub" update-ref refs/heads/pr "$(git -C "$hub" commit-tree -m again 'main^{tree}')"
 git -C "$c" fetch -q; git -C "$c" remote set-url origin https://github.com/acme/demo; go; gone "ветку origin переписали force-push"
+clones_fresh; git -C "$c" checkout -q --detach; git -C "$c" branch -q -D main; go; gone "ни одной ссылки, только detached HEAD"
 clones_fresh; mkdir -p "$c/.git/modules/sub"; go; kept "подмодуль" "подмодули"
 clones_fresh; mkdir "$c/.git/rebase-apply"; go; kept "остановленный git am" "не закончена"
 clones_fresh; git -C "$c" checkout -q -b side; git -C "$c" commit -q --allow-empty -m two; git -C "$c" reset -q --hard HEAD~1

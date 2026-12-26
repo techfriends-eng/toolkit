@@ -267,7 +267,7 @@ clone_keep() {
   shas=$("${git[@]}" rev-list --no-walk --exclude='refs/remotes/*' --all HEAD 2>/dev/null) || { echo "коммиты не прочитаны"; return; }
   out=$("${git[@]}" for-each-ref --format='%(refname)' 2>/dev/null) || { echo "ссылки не прочитаны"; return; }
   while IFS= read -r ref; do
-    case "$ref" in refs/remotes/* | refs/tags/*) continue ;; esac
+    case "$ref" in '' | refs/remotes/* | refs/tags/*) continue ;; esac
     out=$("${git[@]}" log -g --format=%H "$ref" -- 2>/dev/null) || { echo "reflog $ref не прочитан"; return; }
     [ -z "$out" ] || shas+=$'\n'$out
   done <<<"HEAD"$'\n'"$out"
