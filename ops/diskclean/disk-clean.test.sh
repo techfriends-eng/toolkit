@@ -127,7 +127,7 @@ run --apply >/dev/null
 {
   stub gh 'case "$*" in
     "api rate_limit"*) exit "${GH_RC:-0}" ;;
-    *) echo "gh $2" >>"$CALLS"; [ -n "${GH_FAIL:-}" ] || exit 0
+    *) echo "gh $2" >>"$CALLS"; [ -n "${GH_FAIL:-}" ] || { echo "${GH_NAME:-${2#repos/}}"; exit 0; }
       echo "{\"message\":\"$GH_FAIL\"}"; echo "gh: $GH_FAIL" >&2; exit 1 ;;
   esac'
   stub stat 'case "$2" in %U) echo "${OWNER:-dev}" ;; *) [ -n "${FAKE_UID:-}" ] && echo "$FAKE_UID" || exec /usr/bin/stat "$@" ;; esac'
@@ -178,6 +178,12 @@ git -C "$c" fetch -q; git -C "$hub" update-ref refs/heads/pr "$(git -C "$hub" co
 git -C "$c" fetch -q; git -C "$c" remote set-url origin https://github.com/acme/demo; go; gone "ветку origin переписали force-push"
 clones_fresh; git -C "$c" checkout -q --detach; git -C "$c" branch -q -D main; go; gone "ни одной ссылки, только detached HEAD"
 clones_fresh; mkdir -p "$c/.git/modules/sub"; go; kept "подмодуль" "подмодули"
+clones_fresh; git init -q "$c/dist/inner"; go; kept "вложенный репозиторий в игнорируемом каталоге" "вложенный репозиторий"
+clones_fresh; git init -q "$c/inner"; git -C "$c/inner" commit -q --allow-empty -m in; git -C "$c" add inner 2>/dev/null
+git -C "$c" commit -qm link; push main; go; kept "gitlink без .gitmodules" "вложенный репозиторий"
+clones_fresh; git init -q "$c/node_modules/x"; go; gone "репозиторий внутри node_modules"
+clones_fresh; EXTRA+=(GH_NAME=stranger/demo); go; kept "репозиторий передан другому владельцу" "теперь не в acme"
+clones_fresh; EXTRA+=(DISKCLEAN_CLONE_ORG=ACME); go; gone "регистр имени организации"
 clones_fresh; mkdir "$c/.git/rebase-apply"; go; kept "остановленный git am" "не закончена"
 clones_fresh; git -C "$c" checkout -q -b side; git -C "$c" commit -q --allow-empty -m two; git -C "$c" reset -q --hard HEAD~1
 git -C "$c" checkout -q main; rm "$c/.git/logs/HEAD"; go; kept "брошенный коммит только в reflog ветки" "нет ни в ветках"

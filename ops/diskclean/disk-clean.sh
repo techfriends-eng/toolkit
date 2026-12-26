@@ -197,6 +197,8 @@ clone_lenders() {
   done <<<"$parents"
 }
 
+own_org() { local o=${1%%/*}; [ "${o,,}" = "${CLONE_ORG,,}" ]; }
+
 # github_commits <репо>: печатает имя файла со всеми коммитами, достижимыми на GitHub из веток, тегов и PR; без него —
 # причину и код 1. API commits/<sha> не годится: он отвечает и на коммит удалённой ветки, который GitHub потом сотрёт.
 # Скачиваются только коммиты, без файлов, один раз на репозиторий.
@@ -205,11 +207,13 @@ github_commits() {
   list=$CLONE_TMP/${repo//\//__}
   [ ! -e "$list" ] || { echo "$list"; return; }
   # gh печатает тело ответа 404 в stdout, поэтому решает код возврата.
-  if ! err=$(as_user "$GH_USER" gh api "repos/$repo" --jq .full_name 2>&1 >/dev/null); then
+  if ! err=$(as_user "$GH_USER" gh api "repos/$repo" --jq .full_name 2>&1); then
     # Приватный репозиторий, которого вход gh не видит, тоже отвечает 404.
     if grep -q 'HTTP 404' <<<"$err"; then echo "нет доступа к $repo от имени $GH_USER"; else echo "GitHub не ответил о $repo"; fi
     return 1
   fi
+  # Переданный другому владельцу репозиторий отвечает по старому адресу, но под новым именем.
+  own_org "$(tail -n 1 <<<"$err")" || { echo "репозиторий $repo теперь не в $CLONE_ORG"; return 1; }
   if ! as_user "$GH_USER" git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
     clone -q --mirror --filter=tree:0 "$GH_URL/$repo" "$GH_TMP/${repo//\//__}" >/dev/null 2>&1 ||
     ! as_user "$GH_USER" git -C "$GH_TMP/${repo//\//__}" rev-list --exclude='refs/pull/*/merge' --all >"$list.part" 2>/dev/null ||
@@ -237,6 +241,11 @@ clone_keep() {
 
   # У подмодуля свои stash, reflog и игнорируемые файлы, здесь они не проверяются.
   [ ! -e "$d/.gitmodules" ] && [ ! -e "$d/.git/modules" ] || { echo "есть подмодули"; return; }
+  # Вложенный репозиторий без .gitmodules — тоже (в node_modules их ставит npm).
+  out=$("${git[@]}" ls-files -s 2>/dev/null) || { echo "файлы не проверены"; return; }
+  ! grep -q '^160000 ' <<<"$out" || { echo "есть вложенный репозиторий"; return; }
+  out=$(find "$d" -path "$d/.git" -prune -o -name node_modules -prune -o -name .git -print -quit 2>/dev/null) || { echo "вложенные репозитории не проверены"; return; }
+  [ -z "$out" ] || { echo "есть вложенный репозиторий"; return; }
   # Патчи остановленного git am или rebase лежат только в .git.
   for out in rebase-apply rebase-merge sequencer MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
     [ ! -e "$d/.git/$out" ] || { echo "не закончена операция git ($out)"; return; }
@@ -260,7 +269,7 @@ clone_keep() {
     repo=$CLONE_ORG/${BASH_REMATCH[1]}
   fi
   # Чужой репозиторий владелец может удалить вместе с нашими коммитами.
-  [ "${repo%%/*}" = "$CLONE_ORG" ] || { echo "репозиторий $repo не из $CLONE_ORG"; return; }
+  own_org "$repo" || { echo "репозиторий $repo не из $CLONE_ORG"; return; }
   # Все ссылки, кроме копий веток origin, и их reflog: в нём коммиты, сделанные здесь и потом брошенные.
   out=$("${git[@]}" for-each-ref --format='%(objecttype) %(*objecttype)' 2>/dev/null) || { echo "ссылки не прочитаны"; return; }
   ! grep -qvE '^(commit |tag commit|)$' <<<"$out" || { echo "есть ссылка не на коммит"; return; }
@@ -268,7 +277,7 @@ clone_keep() {
   out=$("${git[@]}" for-each-ref --format='%(refname)' 2>/dev/null) || { echo "ссылки не прочитаны"; return; }
   while IFS= read -r ref; do
     case "$ref" in '' | refs/remotes/* | refs/tags/*) continue ;; esac
-    out=$("${git[@]}" log -g --format=%H "$ref" -- 2>/dev/null) || { echo "reflog $ref не прочитан"; return; }
+    out=$("${git[@]}" rev-list -g "$ref" -- 2>/dev/null) || { echo "reflog $ref не прочитан"; return; }
     [ -z "$out" ] || shas+=$'\n'$out
   done <<<"HEAD"$'\n'"$out"
   [ -n "$shas" ] || { echo "в клоне нет коммитов"; return; }
