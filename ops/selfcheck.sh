@@ -35,6 +35,7 @@ check "shellcheck ops/" shellcheck_all
 check "ops/lib/tg.test.sh" bash ops/lib/tg.test.sh
 check "ops/pin_lag.test.sh" bash ops/pin_lag.test.sh
 check "ops/lightsail-wp/lightsail-wp.test.sh" bash ops/lightsail-wp/lightsail-wp.test.sh
+check "ops/lightsail-wp/checks.d/wp-backup.test.sh" bash ops/lightsail-wp/checks.d/wp-backup.test.sh
 check "ops/lib/llm_ledger.test.sh" bash ops/lib/llm_ledger.test.sh
 check "ops/monitoring/summary.test.sh" bash ops/monitoring/summary.test.sh
 check "ops/monitoring/openrouter.test.sh" bash ops/monitoring/openrouter.test.sh
