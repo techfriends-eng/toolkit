@@ -63,7 +63,8 @@ function clip(text: string, max: number): string {
     if (left < 0) break;
     out += segment;
   }
-  return `${out}…`;
+  // Первый знак сам длиннее предела (буква с тысячами диакритик): режем внутри него, текст важнее.
+  return `${out || [...text].slice(0, Math.max(max - 1, 0)).join("")}…`;
 }
 
 /**

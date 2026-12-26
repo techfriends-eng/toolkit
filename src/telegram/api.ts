@@ -47,8 +47,8 @@ export class TelegramError extends Error {
 }
 
 /**
- * Номера кусков, ушедших до сбоя `sendMessage`: они есть и у сетевой ошибки, не только у `TelegramError`. Таймаут — случай
- * неясный: последний кусок мог дойти без ответа, и продолжение с `sentIds` пришлёт его ещё раз.
+ * Номера кусков, ушедших до сбоя `sendMessage`: они есть и у сетевой ошибки, не только у `TelegramError`. Таймаут и
+ * 5xx — случай неясный: последний кусок мог дойти без ответа, и продолжение с `sentIds` пришлёт его ещё раз.
  */
 export function sentMessageIds(err: unknown): number[] {
   const ids = (err as { messageIds?: unknown } | null | undefined)?.messageIds;

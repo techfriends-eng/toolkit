@@ -32,9 +32,9 @@ jobs_rows() {
     left join lateral (select case when count(*) >= 3 then min(x.s) filter (where x.k <= 3) end as cur,
                               round(percentile_cont(0.5) within group (order by x.s) filter (where x.k > 3))::int as med,
                               count(*) filter (where x.k > 3) as n
-                         from (select r.duration_s as s, row_number() over (order by r.finished_at desc) as k
+                         from (select r.duration_s as s, row_number() over (order by r.finished_at desc, r.id desc) as k
                                  from job_runs r where r.job = s.job and r.exit_code = 0
-                                order by r.finished_at desc limit 23) x) d on true
+                                order by r.finished_at desc, r.id desc limit 23) x) d on true
    where s.enabled" 2>/dev/null
 }
 
@@ -43,7 +43,7 @@ jobs_absent() {
   [ "$(psql_db -c "select to_regclass('job_schedule') is null or to_regclass('job_runs') is null" 2>/dev/null)" = t ]
 }
 
-jobs_dur() { if [ "$1" -lt 120 ]; then echo "$1 с"; else echo "$(($1 / 60)) мин"; fi; }
+jobs_dur() { if [ "$1" -lt 600 ]; then echo "$1 с"; else echo "$(($1 / 60)) мин"; fi; }
 
 jobs_check() {
   local job mins ago_min fails thr code cur med n sv fv val rows
