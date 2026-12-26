@@ -53,10 +53,17 @@ export function markedText(text: string, mark: string): string {
   return `${text}\n\n${mark}`;
 }
 
-/** Начало текста не длиннее `max` символов Unicode, с «…» вместо хвоста; пара эмодзи не рвётся. */
+/** Начало текста не длиннее `max` символов Unicode, с «…» вместо хвоста; составной эмодзи (семья, флаг) не рвётся. */
 function clip(text: string, max: number): string {
-  const chars = [...text];
-  return chars.length <= max ? text : `${chars.slice(0, Math.max(max - 1, 0)).join("")}…`;
+  if ([...text].length <= max) return text;
+  let out = "";
+  let left = max - 1;
+  for (const { segment } of new Intl.Segmenter().segment(text)) {
+    left -= [...segment].length;
+    if (left < 0) break;
+    out += segment;
+  }
+  return `${out}…`;
 }
 
 /**

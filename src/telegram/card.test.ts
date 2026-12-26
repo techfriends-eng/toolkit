@@ -130,3 +130,15 @@ test("closeCard: длинная пометка цела, пока хватает
   await closeCard(tg, card("OK"), "м".repeat(5000));
   assert.equal(calls[2].text, markedText("…", `${"м".repeat(4092)}…`));
 });
+
+test("closeCard: составной эмодзи на границе обрезки не распадается", async () => {
+  const calls: Record<string, unknown>[] = [];
+  const tg = {
+    call: async (_: string, params: Record<string, unknown> = {}) => void calls.push(params),
+  } as unknown as TelegramClient;
+  const family = "👨‍👩‍👧";
+  await closeCard(tg, { chatId: 1, messageId: 2, text: family.repeat(1000) }, "✅");
+  const [shown] = String(calls[0].text).split("…");
+  assert.equal(shown.replaceAll(family, ""), "");
+  assert.ok([...String(calls[0].text)].length <= 4096);
+});

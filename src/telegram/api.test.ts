@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createTelegram, TelegramError } from "./api.ts";
+import { createTelegram, sentMessageIds, TelegramError } from "./api.ts";
 import { splitTelegram, splitTelegramHtml } from "./text.ts";
 
 function fakeFetch(responses: unknown[] = []) {
@@ -194,4 +194,48 @@ test("429: предел ожидания — на вызов в сумме, а �
   const tg = createTelegram({ token: "T", fetch: f.impl, sleep });
   await assert.rejects(tg.call("getMe"), TelegramError);
   assert.deepEqual(waits, [40_000]);
+});
+
+const longText = Array.from({ length: 250 }, (_, i) => `строка ${i} `.repeat(4)).join("\n");
+
+test("сбой на середине: ушедшие куски в ошибке, продолжение с sentIds без дублей", async () => {
+  const whole = fakeFetch();
+  await createTelegram({ token: "T", fetch: whole.impl }).sendMessage({
+    chatId: 1,
+    text: longText,
+  });
+  assert.ok(whole.calls.length >= 3);
+  const ok = (id: number) => ({ ok: true, result: { message_id: id } });
+  const f = fakeFetch([ok(1), ok(2), { ok: false, error_code: 500, description: "Internal" }]);
+  const tg = createTelegram({ token: "T", fetch: f.impl });
+  const err = await tg.sendMessage({ chatId: 1, text: longText }).catch((e: unknown) => e);
+  assert.ok(err instanceof TelegramError);
+  assert.deepEqual(err.messageIds, [1, 2]);
+  const { messageIds } = await tg.sendMessage({
+    chatId: 1,
+    text: longText,
+    sentIds: sentMessageIds(err),
+  });
+  assert.deepEqual(messageIds.slice(0, 2), [1, 2]);
+  assert.equal(messageIds.length, whole.calls.length);
+  const texts = f.calls.map((c) => c.body.text);
+  texts.splice(2, 1); // неудачная попытка третьего куска
+  assert.deepEqual(
+    texts,
+    whole.calls.map((c) => c.body.text),
+  );
+});
+
+test("сетевой сбой тоже отдаёт ушедшие куски, тип ошибки прежний", async () => {
+  let n = 0;
+  const impl = (async () => {
+    if (n++ > 0) throw new DOMException("timeout", "TimeoutError");
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 7 } }));
+  }) as unknown as typeof fetch;
+  const err = await createTelegram({ token: "T", fetch: impl })
+    .sendMessage({ chatId: 1, text: longText })
+    .catch((e: unknown) => e);
+  assert.equal((err as Error).name, "TimeoutError");
+  assert.deepEqual(sentMessageIds(err), [7]);
+  assert.deepEqual(sentMessageIds(new Error("другая")), []);
 });

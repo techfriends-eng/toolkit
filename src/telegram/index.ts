@@ -1,4 +1,4 @@
-export { createTelegram, TelegramError } from "./api.ts";
+export { createTelegram, sentMessageIds, TelegramError } from "./api.ts";
 export type { SendMessage, TelegramClient } from "./api.ts";
 export { escapeHtml, splitTelegram, splitTelegramHtml } from "./text.ts";
 export { verdictForCard, verdictOf } from "./approve.ts";
